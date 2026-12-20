@@ -1,0 +1,15 @@
+{
+  "name": "yoman-avoda",
+  "private": true,
+  "description": "יומן עבודה יומי: מי עבד ומי לא, כמויות, כלי צמ״ה, הערות וחתימה, עם ייצוא ל-PDF, לאקסל ולוואטסאפ. הקוד ב-src/, נבנה ב-Vite לקובץ HTML אחד (artifact/yoman-avoda.html).",
+  "scripts": {
+    "dev": "vite",
+    "build": "node tools/build.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": { "node": ">=20" },
+  "devDependencies": {
+    "vite": "^5.4.0",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}
