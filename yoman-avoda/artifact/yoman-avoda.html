@@ -1,0 +1,1480 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>  <script type="module" crossorigin>const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const uid = (p = "") => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const pad2 = (n) => String(n).padStart(2, "0");
+function isoDate(d = /* @__PURE__ */ new Date()) {
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+}
+function parseDate(s) {
+  if (!s) return null;
+  const [y, m, d] = s.split("-").map(Number);
+  if (!y || !m || !d) return null;
+  return new Date(y, m - 1, d);
+}
+function fmtDate(s) {
+  const d = parseDate(s);
+  return d ? pad2(d.getDate()) + "." + pad2(d.getMonth() + 1) + "." + d.getFullYear() : "—";
+}
+function fmtShort(s) {
+  const d = parseDate(s);
+  return d ? d.getDate() + "." + (d.getMonth() + 1) : "—";
+}
+function addDays(s, n) {
+  const d = parseDate(s);
+  d.setDate(d.getDate() + n);
+  return isoDate(d);
+}
+const DAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+const DAY_LETTERS = ["א", "ב", "ג", "ד", "ה", "ו", "ש"];
+function dayName(s) {
+  const d = parseDate(s);
+  return d ? DAYS[d.getDay()] : "";
+}
+function dow(s) {
+  const d = parseDate(s);
+  return d ? d.getDay() : 0;
+}
+const MONTHS = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי", "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"];
+const monthOf = (s) => (s || "").slice(0, 7);
+function monthName(m) {
+  const [y, mo] = (m || "").split("-");
+  return mo ? MONTHS[Number(mo) - 1] + " " + y : "";
+}
+function monthDays(m) {
+  const [y, mo] = m.split("-").map(Number);
+  const n = new Date(y, mo, 0).getDate();
+  return Array.from({ length: n }, (_, i) => y + "-" + pad2(mo) + "-" + pad2(i + 1));
+}
+function addMonths(m, n) {
+  const [y, mo] = m.split("-").map(Number);
+  const d = new Date(y, mo - 1 + n, 1);
+  return d.getFullYear() + "-" + pad2(d.getMonth() + 1);
+}
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+function el(html) {
+  const t = document.createElement("template");
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+}
+function toast(msg, kind = "") {
+  let t = $("#toast");
+  if (!t) {
+    t = el('<div id="toast" role="status" aria-live="polite"></div>');
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.className = "show " + kind;
+  clearTimeout(t._h);
+  t._h = setTimeout(() => t.className = "", 2600);
+}
+const LS = { get: (k) => {
+  try {
+    return localStorage.getItem("avoda." + k) || "";
+  } catch {
+    return "";
+  }
+}, set: (k, v) => {
+  try {
+    localStorage.setItem("avoda." + k, v);
+  } catch {
+  }
+} };
+const state = {
+  db: null,
+  user: null,
+  downloads: null,
+  me: null,
+  canWrite: true,
+  ready: false,
+  offline: false,
+  people: [],
+  reports: [],
+  settings: { shareUrl: "", department: "" }
+};
+const listeners = /* @__PURE__ */ new Set();
+function onChange(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+function emit() {
+  for (const fn of listeners) fn();
+}
+const COLLS = ["people", "reports"];
+async function connect() {
+  const claude = window.claude;
+  if (!claude || typeof claude.use !== "function") {
+    state.ready = true;
+    state.offline = true;
+    emit();
+    return;
+  }
+  const [db, user, downloads] = await Promise.all([claude.use("db"), claude.use("user"), claude.use("downloads")]);
+  state.db = db;
+  state.user = user;
+  state.downloads = downloads;
+  if (user) {
+    try {
+      state.me = await user.me();
+      const w = await user.can("data.write");
+      if (w === false) state.canWrite = false;
+    } catch {
+    }
+  }
+  if (!db) {
+    state.ready = true;
+    state.offline = true;
+    emit();
+    return;
+  }
+  let pending = COLLS.length + 1;
+  const timer = setTimeout(() => {
+    if (!state.ready) {
+      state.ready = true;
+      state.offline = true;
+      emit();
+    }
+  }, 1e4);
+  const arrived = () => {
+    if (--pending <= 0 && !state.ready) {
+      clearTimeout(timer);
+      state.ready = true;
+      state.offline = false;
+      emit();
+    } else if (state.ready) emit();
+  };
+  for (const c of COLLS) {
+    let first = true;
+    db.collection(c).onSnapshot((snap) => {
+      state[c] = snap.docs.filter((d) => d.exists).map((d) => ({ ...d.data(), id: d.id }));
+      if (first) {
+        first = false;
+        arrived();
+      } else emit();
+    }, () => {
+      if (first) {
+        first = false;
+        arrived();
+      }
+    });
+  }
+  let firstS = true;
+  db.doc("settings/main").onSnapshot((snap) => {
+    if (snap.exists) state.settings = { ...state.settings, ...snap.data() };
+    if (firstS) {
+      firstS = false;
+      arrived();
+    } else emit();
+  }, () => {
+    if (firstS) {
+      firstS = false;
+      arrived();
+    }
+  });
+}
+function need() {
+  if (!state.db) throw new Error("אין חיבור למאגר");
+  if (!state.canWrite) throw new Error("אין הרשאת כתיבה");
+  return state.db;
+}
+const clean = (o) => JSON.parse(JSON.stringify(o));
+async function write(coll, doc) {
+  const db = need();
+  const list = state[coll];
+  const i = list.findIndex((x) => x.id === doc.id);
+  const prev = i >= 0 ? list[i] : null;
+  if (i >= 0) list[i] = doc;
+  else list.push(doc);
+  emit();
+  try {
+    await db.collection(coll).doc(doc.id).set(clean(doc));
+  } catch (e) {
+    if (prev) list[i] = prev;
+    else list.splice(list.indexOf(doc), 1);
+    emit();
+    throw e;
+  }
+}
+async function savePerson(p) {
+  if (!p.id) p.id = uid("p_");
+  if (!p.createdAt) p.createdAt = (/* @__PURE__ */ new Date()).toISOString();
+  p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  await write("people", p);
+  return p;
+}
+async function deletePerson(id) {
+  const db = need();
+  state.people = state.people.filter((e) => e.id !== id);
+  emit();
+  await db.collection("people").doc(id).delete();
+}
+async function saveReport(r) {
+  if (!r.id) r.id = uid("r_");
+  if (!r.createdAt) r.createdAt = (/* @__PURE__ */ new Date()).toISOString();
+  r.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  if (state.me) r.by = state.me.id;
+  await write("reports", r);
+  return r;
+}
+async function deleteReport(id) {
+  const db = need();
+  state.reports = state.reports.filter((e) => e.id !== id);
+  emit();
+  await db.collection("reports").doc(id).delete();
+}
+async function saveSettings(patch) {
+  const db = need();
+  state.settings = { ...state.settings, ...patch };
+  emit();
+  await db.doc("settings/main").set(clean(state.settings));
+}
+const personById = (id) => state.people.find((e) => e.id === id) || null;
+const uniq = (arr) => [...new Set(arr.map((s) => (s || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "he"));
+const sites = () => uniq([...state.people.map((e) => e.site), ...state.reports.map((c) => c.site)]);
+const contractors = () => uniq(state.people.map((e) => e.contractor));
+const datalist = (id, values) => `<datalist id="${id}">${values.map((s) => `<option value="${s.replace(/"/g, "&quot;")}">`).join("")}</datalist>`;
+const ROLES = { worker: { label: "פועל", plural: "פועלים", section: "1. דיווח פועלים" }, operator: { label: "מפעיל", plural: "מפעילים", section: "3. דיווח מפעילים" } };
+const STATUS = { in: "עבד", out: "לא עבד" };
+const fullName = (p) => [p.first, p.last].map((s) => (s || "").trim()).filter(Boolean).join(" ") || p.name || "—";
+const norm = (s) => (s || "").trim();
+function reportFor(reports, date, site2) {
+  return reports.find((r) => r.date === date && norm(r.site) === norm(site2)) || null;
+}
+function peopleForSite(people, site2) {
+  const s = norm(site2);
+  return people.filter((p) => p.active !== false && (!norm(p.site) || !s || norm(p.site) === s)).sort((a, b) => (a.role === "operator") - (b.role === "operator") || fullName(a).localeCompare(fullName(b), "he"));
+}
+function attendance(report) {
+  const rows = Object.entries(report.att || {}).map(([id, a]) => ({ id, ...a }));
+  rows.sort((a, b) => (a.role === "operator") - (b.role === "operator") || (a.name || "").localeCompare(b.name || "", "he"));
+  return { present: rows.filter((r) => r.s === "in"), absent: rows.filter((r) => r.s === "out"), rows };
+}
+function counts(report) {
+  const a = attendance(report);
+  return { present: a.present.length, absent: a.absent.length, total: a.rows.length };
+}
+function monthMatrix(reports, month2, site2, days) {
+  const rs = reports.filter((r) => r.date.startsWith(month2) && (!norm(site2) || norm(r.site) === norm(site2)));
+  const people = /* @__PURE__ */ new Map();
+  for (const r of rs) for (const [id, a] of Object.entries(r.att || {})) {
+    if (!people.has(id)) people.set(id, { id, name: a.name || "—", role: a.role || "worker", contractor: a.contractor || "", days: {}, present: 0, absent: 0 });
+    const p = people.get(id);
+    const prev = p.days[r.date];
+    p.days[r.date] = a.s === "in" || prev === "in" ? "in" : "out";
+  }
+  for (const p of people.values()) {
+    p.present = Object.values(p.days).filter((v) => v === "in").length;
+    p.absent = Object.values(p.days).filter((v) => v === "out").length;
+  }
+  const rows = [...people.values()].sort((a, b) => (a.role === "operator") - (b.role === "operator") || a.name.localeCompare(b.name, "he"));
+  const reportDays = [...new Set(rs.map((r) => r.date))].sort();
+  const perDay = Object.fromEntries(days.map((d) => [d, rows.filter((p) => p.days[d] === "in").length]));
+  return { month: month2, site: norm(site2), days, reportDays, rows, perDay, reports: rs.length };
+}
+const csvCell = (v) => {
+  const s = String(v ?? "");
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+};
+const csvLine = (cells) => cells.map(csvCell).join(",");
+const CSV_BOM = "\uFEFF";
+function matrixCsv(mx, fmtDay = (d) => d.slice(8) + "." + d.slice(5, 7)) {
+  const lines = [csvLine(["שם", "תפקיד", "קבלן", ...mx.days.map(fmtDay), "ימי עבודה", "ימי היעדרות"])];
+  for (const p of mx.rows) lines.push(csvLine([p.name, ROLES[p.role] ? ROLES[p.role].label : p.role, p.contractor, ...mx.days.map((d) => p.days[d] === "in" ? 1 : p.days[d] === "out" ? 0 : ""), p.present, p.absent]));
+  lines.push(csvLine(["סה״כ עבדו", "", "", ...mx.days.map((d) => mx.reportDays.includes(d) ? mx.perDay[d] : ""), "", ""]));
+  return CSV_BOM + lines.join("\r\n") + "\r\n";
+}
+function reportCsv(r) {
+  const a = attendance(r);
+  const lines = [csvLine(["תאריך", "אתר", "שם", "תפקיד", "קבלן", "נוכחות", "הערה"])];
+  for (const p of a.rows) lines.push(csvLine([r.date, r.site, p.name, ROLES[p.role] ? ROLES[p.role].label : p.role, p.contractor, STATUS[p.s] || "", p.note || ""]));
+  return CSV_BOM + lines.join("\r\n") + "\r\n";
+}
+function whatsappText(r, fmtDate2 = (d) => d.split("-").reverse().join(".")) {
+  const a = attendance(r);
+  const L = [];
+  L.push("*יומן עבודה · " + (r.site || "") + " · " + fmtDate2(r.date) + "*");
+  if (r.task) L.push("משימה: " + r.task);
+  const grp = (list, label) => {
+    if (!list.length) return;
+    L.push("");
+    L.push("*" + label + " (" + list.length + "):*");
+    for (const p of list) L.push("• " + p.name + (p.role === "operator" ? " (מפעיל)" : "") + (p.note ? " – " + p.note : ""));
+  };
+  grp(a.present, "עבדו");
+  grp(a.absent, "לא עבדו");
+  if (!a.rows.length) {
+    L.push("");
+    L.push("לא סומנה נוכחות.");
+  }
+  const q = (r.quantities || []).filter((x) => norm(x.type) || x.qty !== "" && x.qty !== void 0);
+  if (q.length) {
+    L.push("");
+    L.push("*כמויות:*");
+    for (const x of q) L.push("• " + x.type + (x.qty !== "" && x.qty !== void 0 ? ": " + x.qty : ""));
+  }
+  const e = (r.equipment || []).filter((x) => norm(x.plate) || norm(x.operator));
+  if (e.length) {
+    L.push("");
+    L.push("*כלי צמ״ה:*");
+    for (const x of e) L.push("• " + (x.plate || "") + (x.operator ? " – " + x.operator : ""));
+  }
+  if (norm(r.notes)) {
+    L.push("");
+    L.push("*הערות:* " + r.notes.trim());
+  }
+  const who = [r.leadBel && "ר״צ בלקטריק: " + r.leadBel, r.leadCon && "ר״צ קבלן: " + r.leadCon].filter(Boolean);
+  if (who.length) {
+    L.push("");
+    L.push(who.join(" · "));
+  }
+  return L.join("\n");
+}
+function openSheet(html, { onClose } = {}) {
+  closeSheet();
+  const scrim = el('<div class="scrim" role="dialog" aria-modal="true"><div class="sheet"><div class="grab" aria-hidden="true"></div>' + html + "</div></div>");
+  scrim.addEventListener("click", (e) => {
+    if (e.target === scrim) closeSheet();
+  });
+  scrim._onClose = onClose;
+  document.body.appendChild(scrim);
+  document.body.classList.add("noscroll");
+  const first = scrim.querySelector("input,select,textarea,button");
+  if (first && window.innerWidth > 700) first.focus();
+  return scrim.querySelector(".sheet");
+}
+function closeSheet() {
+  const s = $(".scrim");
+  if (s) {
+    if (s._onClose) s._onClose();
+    s.remove();
+  }
+  document.body.classList.remove("noscroll");
+}
+function confirmBox(msg, { ok = "כן", danger = false } = {}) {
+  return new Promise((res) => {
+    const sh = openSheet('<h2>לאשר?</h2><p class="confirm-msg"></p><div class="row2"><button type="button" class="ghost" data-x="no">ביטול</button><button type="button" class="add ' + (danger ? "danger" : "") + '" data-x="yes" style="margin:0;flex:1"></button></div>', { onClose: () => res(false) });
+    sh.querySelector(".confirm-msg").textContent = msg;
+    sh.querySelector("[data-x=yes]").textContent = ok;
+    sh.querySelector("[data-x=no]").onclick = () => closeSheet();
+    sh.querySelector("[data-x=yes]").onclick = () => {
+      const s = $(".scrim");
+      s._onClose = null;
+      closeSheet();
+      res(true);
+    };
+  });
+}
+const PRINT_CSS = `@import url("https://fonts.googleapis.com/css2?family=Alef:wght@400;700&display=swap");
+body{margin:0;background:#f2f2f2;color:#000;font-family:"Alef",Arial,sans-serif;font-size:11pt}
+.bar{position:sticky;top:0;display:flex;gap:12px;align-items:center;background:#121212;color:#fff;padding:10px 14px;font-size:10pt}
+.bar button{background:#E40033;color:#fff;border:0;border-radius:4px;padding:10px 16px;font:inherit;font-weight:700;cursor:pointer;min-height:44px}
+.pform{background:#fff;max-width:200mm;margin:10px auto;padding:12mm;box-shadow:0 1px 6px rgba(0,0,0,.15);page-break-after:always;break-after:page}
+.pform:last-child{page-break-after:auto;break-after:auto}
+.pform.wide{max-width:287mm}
+.ph{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #E40033;padding-bottom:6px;margin-bottom:10px}
+.ph .brand{font-weight:900;letter-spacing:.14em;color:#E40033;font-size:13pt}
+.ph .brand small{display:block;letter-spacing:0;color:#666B6E;font-size:9pt;font-weight:700}
+.ph .co{font-size:8.5pt;color:#666;text-align:left;line-height:1.35}
+h1{font-size:15pt;margin:0 0 8px;text-align:center}
+.hdr{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px 12px;font-size:10.5pt;margin-bottom:10px}
+.hdr div{border-bottom:1px solid #999;padding:3px 0;min-height:22px}
+.hdr b{color:#333;font-weight:700}
+.hdr .span2{grid-column:span 2}
+h2{font-size:11pt;margin:10px 0 4px}
+table{width:100%;border-collapse:collapse;font-size:10pt;margin-bottom:6px}
+th,td{border:1px solid #444;padding:4px 6px;text-align:start;vertical-align:top}
+th{background:#eee;font-weight:700}
+td.n{width:7mm;text-align:center;color:#666}
+td.st{width:18mm;text-align:center;font-weight:700}
+td.st.in{color:#4F7F0B} td.st.out{color:#E40033}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.lines{border:1px solid #444;min-height:28mm;padding:4px 6px;white-space:pre-wrap;font-size:10.5pt}
+.psig{display:flex;align-items:flex-end;gap:14px;margin-top:10px;font-size:10.5pt}
+.psig img{height:16mm;border-bottom:1px solid #444}
+.psig .ln{display:inline-block;width:50mm;border-bottom:1px solid #444}
+.ft{font-size:8.5pt;color:#666;margin-top:8px;display:flex;justify-content:space-between}
+.mx th,.mx td{padding:2px 3px;font-size:8pt;text-align:center}
+.mx td.nm,.mx th.nm{text-align:start;white-space:nowrap}
+.mx td.in{background:#EEF5DE;color:#4F7F0B;font-weight:700} .mx td.out{background:#F9DEE3;color:#B30027;font-weight:700}
+.mx th.we{background:#ddd} .mx tr.tot td{font-weight:700;background:#f4f4f4}
+@media print{@page{size:A4;margin:12mm}body{background:#fff}.bar{display:none}.pform{max-width:none;margin:0;padding:0;box-shadow:none}.pform.wide{page:wide}@page wide{size:A4 landscape}}`;
+const LAST = { mode: "" };
+async function download(filename, data, mime = "text/plain") {
+  if (state.downloads) {
+    try {
+      await state.downloads.save({ filename, data, contentType: mime });
+      LAST.mode = "download";
+      toast("הקובץ ירד: " + filename);
+      return true;
+    } catch (e) {
+      if (e && e.code === "not_granted") {
+        LAST.mode = "denied";
+        toast("ההורדה לא אושרה", "bad");
+        return false;
+      }
+    }
+  }
+  try {
+    const url = URL.createObjectURL(new Blob([data], { type: mime + ";charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4e3);
+    LAST.mode = "blob";
+    return true;
+  } catch {
+    LAST.mode = "none";
+    toast("ההורדה לא זמינה כאן", "bad");
+    return false;
+  }
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    LAST.mode = "copy";
+    toast("הועתק; הדביקו בוואטסאפ");
+    return true;
+  } catch {
+    LAST.mode = "copy-failed";
+    toast("ההעתקה נחסמה; סמנו את הטקסט והעתיקו ידנית", "bad");
+    return false;
+  }
+}
+async function openDoc(doc, title) {
+  let w = null;
+  try {
+    w = window.open("", "_blank");
+  } catch {
+    w = null;
+  }
+  if (w && !w.closed) {
+    try {
+      w.document.open();
+      w.document.write(doc);
+      w.document.close();
+      w.focus();
+      LAST.mode = "window";
+      return "window";
+    } catch {
+    }
+  }
+  const ok = await download(title.replace(/[\\/:*?"<>|]/g, "-") + ".html", doc, "text/html");
+  if (ok) toast("הקובץ ירד; פתחו אותו והדפיסו / שמרו כ-PDF");
+  return ok ? "download" : "none";
+}
+const head = (sub) => `<div class="ph"><div class="brand">BELECTRIC<small>${esc(sub)}</small></div><div class="co">רח׳ הקוצר 20, באר שבע · www.belectric.com</div></div>`;
+const peopleTable = (rows, blankRows) => {
+  let h = `<table><thead><tr><th style="width:7mm">#</th><th>שם</th><th>קבלן</th><th style="width:18mm">נוכחות</th><th style="width:34%">הערות</th></tr></thead><tbody>`;
+  rows.forEach((p, i) => {
+    h += `<tr><td class="n">${i + 1}</td><td>${esc(p.name)}</td><td>${esc(p.contractor || "")}</td><td class="st ${p.s}">${STATUS[p.s] || ""}</td><td>${esc(p.note || "")}</td></tr>`;
+  });
+  for (let i = rows.length; i < blankRows; i++) h += `<tr><td class="n">${i + 1}</td><td>&nbsp;</td><td></td><td></td><td></td></tr>`;
+  return h + `</tbody></table>`;
+};
+function reportHtml(r) {
+  const blank = !r.id;
+  const a = attendance(r);
+  const workers = a.rows.filter((p) => p.role !== "operator"), ops = a.rows.filter((p) => p.role === "operator");
+  const hdr = [["פרויקט", r.site], ["תאריך", blank ? "" : fmtDate(r.date)], ["מחלקה", r.department], ["משימה", r.task, 2], ["שם ר״צ בלקטריק", r.leadBel], ["שם ר״צ קבלן", r.leadCon]];
+  let h = `<section class="pform">${head("יומן עבודה")}<h1>יומן עבודה${blank ? "" : " · " + esc(r.site || "")}</h1>
+    <div class="hdr">${hdr.map(([l, v, s]) => `<div class="${s === 2 ? "span2" : ""}"><b>${l}:</b> ${esc(v || "")}</div>`).join("")}</div>
+    <h2>1. דיווח פועלים${blank ? "" : ` <span style="font-weight:400;color:#555">· עבדו ${workers.filter((p) => p.s === "in").length}, לא עבדו ${workers.filter((p) => p.s === "out").length}</span>`}</h2>${peopleTable(workers, blank ? 10 : Math.max(workers.length, 1))}
+    <h2>2. כמויות</h2><table><thead><tr><th>סוג אלמנט / עבודה</th><th style="width:30mm">כמות</th></tr></thead><tbody>${(r.quantities || []).map((x) => `<tr><td>${esc(x.type)}</td><td>${esc(x.qty)}</td></tr>`).join("") || `<tr><td>&nbsp;</td><td></td></tr>`}${blank ? "<tr><td>&nbsp;</td><td></td></tr>".repeat(5) : ""}</tbody></table>
+    <h2>3. דיווח מפעילים${blank ? "" : ` <span style="font-weight:400;color:#555">· עבדו ${ops.filter((p) => p.s === "in").length}, לא עבדו ${ops.filter((p) => p.s === "out").length}</span>`}</h2>${peopleTable(ops, blank ? 5 : Math.max(ops.length, 1))}
+    <h2>4. כלי צמ״ה</h2><table><thead><tr><th style="width:7mm">#</th><th>מס׳ רישוי</th><th>שם המפעיל</th></tr></thead><tbody>${(r.equipment || []).map((x, i) => `<tr><td class="n">${i + 1}</td><td style="direction:ltr;text-align:right">${esc(x.plate)}</td><td>${esc(x.operator)}</td></tr>`).join("") || `<tr><td class="n">1</td><td>&nbsp;</td><td></td></tr>`}${blank ? "<tr><td></td><td>&nbsp;</td><td></td></tr>".repeat(3) : ""}</tbody></table>
+    <h2>5. הערות</h2><div class="lines">${esc(r.notes || "")}</div>
+    <div class="psig"><span><b>שם ר״צ קבלן:</b> ${esc(r.signer || r.leadCon || "")}</span><span><b>חתימה:</b> ${r.signature ? `<img src="${r.signature}" alt="חתימה">` : `<span class="ln">&nbsp;</span>`}</span><span><b>תאריך:</b> ${blank ? "" : fmtDate(r.date)}</span></div>
+    <div class="ft"><span>יומן עבודה · BELECTRIC</span><span>${blank ? "" : "נשמר במערכת " + fmtDate((r.createdAt || "").slice(0, 10) || r.date) + " · הודפס " + fmtDate(isoDate())}</span></div></section>`;
+  return h;
+}
+function matrixHtml(mx) {
+  const days = mx.days;
+  let h = `<section class="pform wide">${head("נוכחות חודשית")}<h1>נוכחות ${esc(monthName(mx.month))}${mx.site ? " · " + esc(mx.site) : ""}</h1>
+    <p style="font-size:9.5pt;color:#444;margin:0 0 6px">V = עבד · X = לא עבד · ריק = לא דווח · ${mx.reports} יומנים ב-${mx.reportDays.length} ימים</p>
+    <table class="mx"><thead><tr><th class="nm">שם</th><th class="nm">קבלן</th>${days.map((d) => `<th class="${dow(d) === 6 ? "we" : ""}">${Number(d.slice(8))}<br>${DAY_LETTERS[dow(d)]}</th>`).join("")}<th>עבד</th><th>לא</th></tr></thead><tbody>`;
+  for (const p of mx.rows) h += `<tr><td class="nm">${esc(p.name)}${p.role === "operator" ? " (מפעיל)" : ""}</td><td class="nm">${esc(p.contractor)}</td>${days.map((d) => `<td class="${p.days[d] || ""}">${p.days[d] === "in" ? "V" : p.days[d] === "out" ? "X" : ""}</td>`).join("")}<td>${p.present}</td><td>${p.absent}</td></tr>`;
+  h += `<tr class="tot"><td class="nm" colspan="2">סה״כ עבדו</td>${days.map((d) => `<td>${mx.reportDays.includes(d) ? mx.perDay[d] : ""}</td>`).join("")}<td>${mx.rows.reduce((s, p) => s + p.present, 0)}</td><td>${mx.rows.reduce((s, p) => s + p.absent, 0)}</td></tr></tbody></table>
+    <div class="ft"><span>יומן עבודה · BELECTRIC</span><span>הודפס ${fmtDate(isoDate())}</span></div></section>`;
+  return h;
+}
+function standaloneDoc(html, title) {
+  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${PRINT_CSS}</style></head><body><div class="bar"><button type="button" onclick="window.print()">🖨 הדפסה / שמירה כ-PDF</button><span>אפשר גם דרך תפריט הדפדפן: שיתוף ← הדפסה</span></div>${html}</body></html>`;
+}
+function printReports(ids) {
+  const rs = ids.map((id) => state.reports.find((r) => r.id === id)).filter(Boolean);
+  if (!rs.length) {
+    toast("אין מה להדפיס", "bad");
+    return;
+  }
+  const title = rs.length === 1 ? "יומן עבודה " + (rs[0].site || "") + " " + fmtDate(rs[0].date) : "יומני עבודה " + fmtDate(rs[0].date) + "–" + fmtDate(rs[rs.length - 1].date) + " (" + rs.length + ")";
+  return openDoc(standaloneDoc(rs.map(reportHtml).join(""), title), title);
+}
+function printBlank() {
+  return openDoc(standaloneDoc(reportHtml({ site: "", att: {}, quantities: [], equipment: [], notes: "" }), "יומן עבודה (ריק)"), "יומן עבודה (ריק)");
+}
+function printMatrix(mx) {
+  const title = "נוכחות " + monthName(mx.month) + (mx.site ? " " + mx.site : "");
+  return openDoc(standaloneDoc(matrixHtml(mx), title), title);
+}
+function renderReports(root, nav2, openId) {
+  const list = state.reports.slice().sort((a, b) => (b.date + (b.createdAt || "")).localeCompare(a.date + (a.createdAt || "")));
+  let h = `<div class="row2"><button type="button" class="ghost" id="blankForm">🖨 טופס ריק להדפסה</button><button type="button" class="ghost" data-go="export">⬇ ייצוא חודשי</button></div>`;
+  if (!list.length) h += `<div class="empty">עוד לא נשמרו יומנים. כל יומן שנשמר נשאר כאן: לצפייה, ל-PDF, לאקסל ולוואטסאפ.</div>`;
+  let month2 = "";
+  list.forEach((r, i) => {
+    const m = monthOf(r.date);
+    if (m !== month2) {
+      month2 = m;
+      h += `<div class="sechead"><span>${monthName(m)}</span><span>${list.filter((x) => monthOf(x.date) === m).length}</span></div><div class="list" style="margin-bottom:10px">`;
+    }
+    const c = counts(r);
+    h += `<button type="button" class="rec ${c.absent ? "warn" : "ok"}" data-open="${r.id}"><div class="ttl">${esc(r.site || "—")} <small style="font-weight:400;color:var(--ink3)">${dayName(r.date)}</small></div>
+      <div class="meta"><span class="num">${fmtDate(r.date)}</span>${r.task ? `<span>${esc(r.task)}</span>` : ""}<span><b style="color:var(--sage)">${c.present} עבדו</b>${c.absent ? ` · <b style="color:var(--clay)">${c.absent} לא</b>` : ""}</span>${r.leadCon ? `<span>${esc(r.leadCon)}</span>` : ""}</div>
+      <div class="side"><span class="chip ${r.signature ? "c-ok" : "c-grey"}">${r.signature ? "חתום" : "בלי חתימה"}</span></div></button>`;
+    const next = list[i + 1];
+    if (!next || monthOf(next.date) !== m) h += `</div>`;
+  });
+  root.innerHTML = h;
+  root.querySelector("#blankForm").onclick = () => printBlank();
+  root.querySelector("[data-go]").onclick = () => nav2("export");
+  root.querySelectorAll("[data-open]").forEach((b) => b.onclick = () => showReport(b.dataset.open));
+  if (openId && state.reports.find((r) => r.id === openId)) showReport(openId);
+}
+function showReport(id) {
+  const r = state.reports.find((x) => x.id === id);
+  if (!r) return;
+  const a = attendance(r);
+  const grp = (rows, label) => rows.length ? `<div class="sechead" style="margin:10px 2px 4px"><span>${label}</span><span>${rows.length}</span></div><table class="t"><tbody>${rows.map((p) => `<tr><td class="vmark ${p.s === "in" ? "ok" : "bad"}">${p.s === "in" ? "✓" : "✕"}</td><td>${esc(p.name)}${p.role === "operator" ? ' <span class="chip c-info">מפעיל</span>' : ""}</td><td style="color:var(--ink3)">${esc(p.contractor || "")}</td><td style="color:var(--ink3)">${esc(p.note || "")}</td></tr>`).join("")}</tbody></table>` : "";
+  let h = `<h2>${esc(r.site || "")} <small style="font-size:.8rem;color:var(--ink3)">${dayName(r.date)} ${fmtDate(r.date)}</small></h2>
+    <p class="note">${[r.department && "מחלקה: " + esc(r.department), r.task && "משימה: " + esc(r.task), r.leadBel && "ר״צ בלקטריק: <b>" + esc(r.leadBel) + "</b>", r.leadCon && "ר״צ קבלן: <b>" + esc(r.leadCon) + "</b>"].filter(Boolean).join(" · ") || "בלי פרטי כותרת"}</p>
+    <div class="stats" style="margin-top:10px"><div class="stat ok"><div class="v num">${a.present.length}</div><div class="k">עבדו</div></div><div class="stat ${a.absent.length ? "bad" : "ok"}"><div class="v num">${a.absent.length}</div><div class="k">לא עבדו</div></div><div class="stat"><div class="v num">${(r.equipment || []).length}</div><div class="k">כלי צמ״ה</div></div></div>
+    ${grp(a.present, "עבדו")}${grp(a.absent, "לא עבדו")}${!a.rows.length ? `<p class="note">לא סומנה נוכחות.</p>` : ""}
+    ${(r.quantities || []).length ? `<div class="sechead" style="margin:10px 2px 4px"><span>כמויות</span></div><table class="t"><tbody>${r.quantities.map((x) => `<tr><td>${esc(x.type)}</td><td class="num">${esc(x.qty)}</td></tr>`).join("")}</tbody></table>` : ""}
+    ${(r.equipment || []).length ? `<div class="sechead" style="margin:10px 2px 4px"><span>כלי צמ״ה</span></div><table class="t"><tbody>${r.equipment.map((x) => `<tr><td class="num">${esc(x.plate)}</td><td>${esc(x.operator)}</td></tr>`).join("")}</tbody></table>` : ""}
+    ${r.notes ? `<p class="note" style="margin-top:10px"><b>הערות:</b> ${esc(r.notes).replace(/\n/g, "<br>")}</p>` : ""}
+    ${r.signature ? `<p class="note"><b>חתימת ר״צ קבלן${r.signer ? " (" + esc(r.signer) + ")" : ""}:</b><br><img src="${r.signature}" alt="חתימה" style="height:60px;border-bottom:1px solid var(--line)"></p>` : ""}
+    <div class="sechead" style="margin-top:14px"><span>ייצוא</span></div>
+    <div class="row2"><button type="button" class="ghost" id="xPdf">🖨 PDF</button><button type="button" class="ghost" id="xWa">💬 וואטסאפ</button><button type="button" class="ghost" id="xCsv">📊 אקסל (CSV)</button></div>
+    <div id="waBox" hidden><textarea id="waText" rows="8" readonly style="font-size:.86rem"></textarea><div class="row2" style="margin-top:6px"><button type="button" class="ghost" id="waCopy">📋 העתקה</button><a class="ghost" id="waLink" href="#" target="_blank" rel="noopener">פתיחה בוואטסאפ</a></div></div>
+    <div class="row2"><button type="button" class="add" id="xEdit" style="margin:0;flex:1" ${state.canWrite ? "" : "disabled"}>✎ עריכה</button><button type="button" class="del" id="xDel" ${state.canWrite ? "" : "disabled"}>מחיקה</button></div>`;
+  const sh = openSheet(h);
+  sh.querySelector("#xPdf").onclick = () => printReports([r.id]);
+  sh.querySelector("#xCsv").onclick = () => download("יומן-עבודה-" + (r.site || "") + "-" + r.date + ".csv", reportCsv(r), "text/csv");
+  const text = whatsappText(r, fmtDate);
+  sh.querySelector("#xWa").onclick = () => {
+    const box = sh.querySelector("#waBox");
+    box.hidden = false;
+    const ta = sh.querySelector("#waText");
+    ta.value = text;
+    sh.querySelector("#waLink").href = "https://wa.me/?text=" + encodeURIComponent(text);
+    copyText(text);
+    ta.focus();
+    ta.select();
+  };
+  sh.querySelector("#waCopy").onclick = () => copyText(text);
+  sh.querySelector("#xEdit").onclick = () => {
+    closeSheet();
+    openReportForm(r, {});
+  };
+  sh.querySelector("#xDel").onclick = async () => {
+    if (await confirmBox("למחוק את היומן של " + fmtDate(r.date) + " ב" + (r.site || "") + "?", { ok: "מחק", danger: true })) {
+      try {
+        await deleteReport(r.id);
+        closeSheet();
+        toast("נמחק");
+      } catch {
+        toast("נכשל", "bad");
+      }
+    }
+  };
+}
+let live = null;
+const draftSnapshot = () => live ? live.data() : null;
+const blankRow = (kind) => kind === "q" ? { type: "", qty: "" } : { plate: "", operator: "" };
+function openReportForm(existing, opts = {}) {
+  if (!state.canWrite) {
+    toast("אין לך הרשאת כתיבה במאגר", "bad");
+    return;
+  }
+  const d0 = opts.draft || null;
+  const r = existing ? JSON.parse(JSON.stringify(existing)) : {
+    id: "",
+    date: opts.date || isoDate(),
+    site: opts.site || LS.get("site") || (sites().length === 1 ? sites()[0] : ""),
+    department: state.settings.department || LS.get("department") || "",
+    task: "",
+    leadBel: LS.get("leadBel") || state.me && state.me.name || "",
+    leadCon: LS.get("leadCon") || "",
+    att: {},
+    quantities: [],
+    equipment: [],
+    notes: "",
+    signature: "",
+    signer: ""
+  };
+  if (d0) Object.assign(r, d0, { id: r.id });
+  const extra = d0 && d0.extra || [];
+  if (!r.quantities.length) r.quantities.push(blankRow("q"));
+  if (!r.equipment.length) r.equipment.push(blankRow("e"));
+  const h = `<h2>${existing ? "עריכת יומן עבודה" : "יומן עבודה"} <small style="font-size:.8rem;color:var(--ink3)" id="fDay"></small></h2>
+    <div class="grid2">
+      <div class="f"><label>תאריך</label><input type="date" id="fDate" value="${esc(r.date)}"></div>
+      <div class="f"><label>פרויקט / אתר</label><input type="text" id="fSite" value="${esc(r.site)}" list="siteOpts" placeholder="מאיזה אתר">${datalist("siteOpts", sites())}</div>
+      <div class="f"><label>מחלקה</label><input type="text" id="fDep" value="${esc(r.department)}" placeholder="למשל: הקמה"></div>
+      <div class="f"><label>משימה</label><input type="text" id="fTask" value="${esc(r.task)}" placeholder="מה עשו היום"></div>
+      <div class="f"><label>שם ר״צ בלקטריק</label><input type="text" id="fLeadBel" value="${esc(r.leadBel)}" autocomplete="name"></div>
+      <div class="f"><label>שם ר״צ קבלן</label><input type="text" id="fLeadCon" value="${esc(r.leadCon)}" autocomplete="off"></div>
+    </div>
+    <div class="prog" id="prog"><span id="progT"></span><i><b id="progB"></b></i></div>
+    <div class="sechead" style="margin-top:4px"><span>1. דיווח פועלים · 3. דיווח מפעילים</span><button type="button" class="link" id="allIn" style="padding:0 4px;min-height:32px">✓ כולם עבדו</button></div>
+    <p class="note" style="margin:0 0 8px">לכל אחד: <b>עבד</b> או <b>לא עבד</b>. מי שלא סומן לא נכנס לדוח. הערה = עובדה תפעולית בלבד (למשל: חצי יום, הגיע מאוחר, מחלה).</p>
+    <div id="attList" class="list"></div>
+    <div class="row2" style="margin-top:10px"><button type="button" class="ghost" data-newp="worker">＋ פועל שלא ברשימה</button><button type="button" class="ghost" data-newp="operator">＋ מפעיל שלא ברשימה</button></div>
+    <h3>2. כמויות</h3><div id="qList"></div><button type="button" class="link" id="addQ">＋ שורה</button>
+    <h3>4. כלי צמ״ה</h3><div id="eList"></div><button type="button" class="link" id="addE">＋ שורה</button>
+    <h3>5. הערות</h3><div class="f"><textarea id="fNotes" placeholder="מה חשוב לדעת מהיום (ביקורות, תקלות, עצירות)">${esc(r.notes)}</textarea></div>
+    <h3>חתימת ר״צ קבלן</h3><div class="f"><input type="text" id="fSigner" value="${esc(r.signer || r.leadCon || "")}" placeholder="שם החותם"></div>
+    <canvas class="sig" id="sig" aria-label="חתימה באצבע"></canvas><div class="sigrow"><span class="hint" style="font-size:.76rem;color:var(--ink3)">חותמים באצבע${r.signature ? " · יש חתימה שמורה" : ""}</span><button type="button" class="del" id="sigClear">ניקוי</button></div>
+    <button type="button" class="add" id="fSave" style="margin-top:16px">שמירת היומן</button>
+    <p class="note" style="text-align:center">אחרי השמירה: PDF, אקסל ושיתוף בוואטסאפ.</p>`;
+  const sh = openSheet(h, { onClose: () => {
+    live = null;
+  } });
+  const q = (sel) => sh.querySelector(sel);
+  const roster = () => {
+    const site2 = q("#fSite").value;
+    const list = peopleForSite(state.people, site2).map((p) => ({ id: p.id, name: fullName(p), role: p.role || "worker", contractor: p.contractor || "" }));
+    for (const [id, a] of Object.entries(r.att)) if (!list.some((p) => p.id === id) && !extra.some((x) => x.key === id)) list.push({ id, name: a.name, role: a.role || "worker", contractor: a.contractor || "", gone: true });
+    for (const x of extra) list.push({ id: x.key, name: fullName(x), role: x.role, contractor: x.contractor, isNew: true });
+    return list;
+  };
+  const prog = () => {
+    const c = counts(r);
+    const n = roster().length;
+    q("#progT").textContent = c.total + "/" + n + " סומנו · " + c.present + " עבדו" + (c.absent ? " · " + c.absent + " לא" : "");
+    q("#progB").style.width = (n ? Math.round(c.total / n * 100) : 0) + "%";
+  };
+  const renderAtt = () => {
+    const list = roster();
+    const box = q("#attList");
+    if (!list.length) {
+      box.innerHTML = `<div class="empty">אין עדיין אנשים ברשימה${norm(q("#fSite").value) ? " לאתר הזה" : ""}. מוסיפים פועל או מפעיל בכפתורים למטה; הם יישמרו לצוות עם היומן.</div>`;
+      prog();
+      return;
+    }
+    let html = "", role = "";
+    for (const p of list) {
+      if (p.role !== role) {
+        role = p.role;
+        html += `<div class="sechead" style="margin:6px 2px 2px"><span>${ROLES[role] ? ROLES[role].plural : role}</span></div>`;
+      }
+      const a = r.att[p.id] || {};
+      html += `<div class="att ${a.s || ""}" data-pid="${esc(p.id)}"><div class="nm">${esc(p.name)}${p.contractor ? `<small>${esc(p.contractor)}</small>` : ""}${p.isNew ? "<small>חדש</small>" : ""}</div>
+        <div class="io"><button type="button" class="in" aria-pressed="${a.s === "in"}">עבד</button><button type="button" class="out" aria-pressed="${a.s === "out"}">לא עבד</button></div>
+        <input type="text" class="nt" placeholder="הערה (לא חובה)" value="${esc(a.note || "")}" ${a.s ? "" : "hidden"}></div>`;
+    }
+    box.innerHTML = html;
+    box.querySelectorAll(".att").forEach((row) => {
+      const pid = row.dataset.pid;
+      const p = list.find((x) => x.id === pid);
+      const set = (s) => {
+        const prev = r.att[pid];
+        if (prev && prev.s === s) {
+          delete r.att[pid];
+        } else r.att[pid] = { name: p.name, role: p.role, contractor: p.contractor, s, note: prev && prev.note || "" };
+        const a = r.att[pid];
+        row.className = "att " + (a ? a.s : "");
+        row.querySelector(".in").setAttribute("aria-pressed", !!a && a.s === "in");
+        row.querySelector(".out").setAttribute("aria-pressed", !!a && a.s === "out");
+        row.querySelector(".nt").hidden = !a;
+        prog();
+      };
+      row.querySelector(".in").onclick = () => set("in");
+      row.querySelector(".out").onclick = () => set("out");
+      row.querySelector(".nt").oninput = (e) => {
+        if (r.att[pid]) r.att[pid].note = e.target.value;
+      };
+    });
+    prog();
+  };
+  const rowsHtml = (kind, arr) => arr.map((x, i) => kind === "q" ? `<div class="qrow" data-i="${i}"><input type="text" class="a" placeholder="סוג אלמנט / עבודה" value="${esc(x.type)}"><input type="text" class="b num" inputmode="decimal" placeholder="כמות" value="${esc(x.qty)}"><button type="button" class="del x" aria-label="הסרה">✕</button></div>` : `<div class="qrow" data-i="${i}"><input type="text" class="a" placeholder="מס׳ רישוי / כלי" value="${esc(x.plate)}" style="direction:ltr;text-align:right"><input type="text" class="b" placeholder="שם המפעיל" list="opOpts" value="${esc(x.operator)}"><button type="button" class="del x" aria-label="הסרה">✕</button></div>`).join("");
+  const renderRows = (kind) => {
+    const arr = kind === "q" ? r.quantities : r.equipment;
+    const box = q(kind === "q" ? "#qList" : "#eList");
+    box.innerHTML = rowsHtml(kind, arr) + (kind === "e" ? datalist("opOpts", roster().filter((p) => p.role === "operator").map((p) => p.name)) : "");
+    box.querySelectorAll(".qrow").forEach((row) => {
+      const i = Number(row.dataset.i);
+      const x = arr[i];
+      row.querySelector(".a").oninput = (e) => {
+        if (kind === "q") x.type = e.target.value;
+        else x.plate = e.target.value;
+      };
+      row.querySelector(".b").oninput = (e) => {
+        if (kind === "q") x.qty = e.target.value;
+        else x.operator = e.target.value;
+      };
+      row.querySelector(".x").onclick = () => {
+        arr.splice(i, 1);
+        if (!arr.length) arr.push(blankRow(kind));
+        renderRows(kind);
+      };
+    });
+  };
+  const day = () => {
+    q("#fDay").textContent = dayName(q("#fDate").value) + " " + fmtDate(q("#fDate").value);
+  };
+  q("#fDate").onchange = () => {
+    r.date = q("#fDate").value;
+    day();
+    warnDup();
+  };
+  q("#fSite").oninput = () => {
+    r.site = q("#fSite").value;
+    renderAtt();
+    renderRows("e");
+  };
+  q("#fSite").onchange = warnDup;
+  function warnDup() {
+    if (existing) return;
+    const other = reportFor(state.reports, q("#fDate").value, q("#fSite").value);
+    if (other) toast("כבר יש יומן ל-" + fmtDate(other.date) + " באתר הזה; השמירה תעדכן אותו");
+  }
+  q("#allIn").onclick = () => {
+    for (const p of roster()) if (!r.att[p.id]) r.att[p.id] = { name: p.name, role: p.role, contractor: p.contractor, s: "in", note: "" };
+    renderAtt();
+  };
+  sh.querySelectorAll("[data-newp]").forEach((b) => b.onclick = () => addPerson(b.dataset.newp, q("#fSite").value, (person) => {
+    extra.push(person);
+    r.att[person.key] = { name: fullName(person), role: person.role, contractor: person.contractor, s: "in", note: "" };
+    renderAtt();
+    renderRows("e");
+  }));
+  q("#addQ").onclick = () => {
+    r.quantities.push(blankRow("q"));
+    renderRows("q");
+    q("#qList .qrow:last-child .a").focus();
+  };
+  q("#addE").onclick = () => {
+    r.equipment.push(blankRow("e"));
+    renderRows("e");
+    q("#eList .qrow:last-child .a").focus();
+  };
+  const sig = signaturePad(q("#sig"), r.signature);
+  q("#sigClear").onclick = () => {
+    sig.clear();
+    r.signature = "";
+  };
+  day();
+  renderAtt();
+  renderRows("q");
+  renderRows("e");
+  live = { data: () => ({ ...r, id: r.id, site: q("#fSite").value, date: q("#fDate").value, department: q("#fDep").value, task: q("#fTask").value, leadBel: q("#fLeadBel").value, leadCon: q("#fLeadCon").value, notes: q("#fNotes").value, signer: q("#fSigner").value, extra }) };
+  q("#fSave").onclick = async () => {
+    const data = live.data();
+    const site2 = norm(data.site);
+    if (!site2) {
+      toast("צריך לכתוב מאיזה אתר", "bad");
+      q("#fSite").focus();
+      return;
+    }
+    if (!data.date) {
+      toast("צריך תאריך", "bad");
+      q("#fDate").focus();
+      return;
+    }
+    const c = counts(data);
+    if (!c.total && !await confirmBox("לא סומן אף אחד. לשמור יומן בלי נוכחות?", { ok: "לשמור" })) return;
+    const dup = existing ? null : reportFor(state.reports, data.date, site2);
+    if (dup && !await confirmBox("כבר יש יומן ל-" + fmtDate(data.date) + " ב" + site2 + ". לעדכן אותו עם מה שמילאת עכשיו?", { ok: "לעדכן" })) return;
+    const btn = q("#fSave");
+    btn.disabled = true;
+    btn.textContent = "שומר…";
+    try {
+      for (const x of extra) {
+        const p = await savePerson({ first: x.first, last: x.last, role: x.role, contractor: x.contractor, site: site2, phone: "", note: "", active: true });
+        if (data.att[x.key]) {
+          data.att[p.id] = data.att[x.key];
+          delete data.att[x.key];
+        }
+      }
+      extra.length = 0;
+      const rep = {
+        id: dup ? dup.id : data.id,
+        date: data.date,
+        site: site2,
+        department: norm(data.department),
+        task: norm(data.task),
+        leadBel: norm(data.leadBel),
+        leadCon: norm(data.leadCon),
+        att: Object.fromEntries(Object.entries(data.att).map(([k, a]) => [k, { name: a.name, role: a.role, contractor: a.contractor || "", s: a.s, note: norm(a.note) }])),
+        quantities: data.quantities.filter((x) => norm(x.type) || norm(String(x.qty))).map((x) => ({ type: norm(x.type), qty: norm(String(x.qty)) })),
+        equipment: data.equipment.filter((x) => norm(x.plate) || norm(x.operator)).map((x) => ({ plate: norm(x.plate), operator: norm(x.operator) })),
+        notes: norm(data.notes),
+        signer: norm(data.signer),
+        signature: sig.isEmpty() ? r.signature || "" : sig.toDataURL(),
+        createdAt: existing ? existing.createdAt : dup ? dup.createdAt : ""
+      };
+      LS.set("site", site2);
+      LS.set("department", rep.department);
+      LS.set("leadBel", rep.leadBel);
+      LS.set("leadCon", rep.leadCon);
+      const saved = await saveReport(rep);
+      live = null;
+      closeSheet();
+      toast("נשמר · " + c.present + " עבדו" + (c.absent ? ", " + c.absent + " לא" : ""));
+      showReport(saved.id);
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = "שמירת היומן";
+      toast("השמירה נכשלה: " + (e.message || e), "bad");
+    }
+  };
+  return sh;
+}
+function addPerson(role, site2, done) {
+  const box = document.createElement("div");
+  box.className = "scrim";
+  box.style.zIndex = 50;
+  box.setAttribute("role", "dialog");
+  box.innerHTML = `<div class="sheet" style="max-height:80vh"><div class="grab"></div><h2>${ROLES[role].label} חדש</h2>
+    <div class="grid2"><div class="f"><label>שם פרטי</label><input type="text" id="npFirst" autocomplete="off"></div><div class="f"><label>שם משפחה</label><input type="text" id="npLast" autocomplete="off"></div></div>
+    <div class="f"><label>קבלן / חברה</label><input type="text" id="npCon" list="conOpts" placeholder="מי מעסיק">${datalist("conOpts", contractors())}</div>
+    <p class="note">יישמר לצוות${norm(site2) ? " של " + esc(site2) : ""} עם שמירת היומן. בלי מספר תעודת זהות.</p>
+    <div class="row2"><button type="button" class="ghost" id="npCancel">ביטול</button><button type="button" class="add" id="npOk" style="margin:0;flex:1">הוספה וסימון «עבד»</button></div></div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  box.addEventListener("click", (e) => {
+    if (e.target === box) close();
+  });
+  box.querySelector("#npCancel").onclick = close;
+  box.querySelector("#npOk").onclick = () => {
+    const first = box.querySelector("#npFirst").value.trim(), last = box.querySelector("#npLast").value.trim();
+    if (!first && !last) {
+      toast("צריך שם", "bad");
+      box.querySelector("#npFirst").focus();
+      return;
+    }
+    const key = "new_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    done({ key, first, last, role, contractor: box.querySelector("#npCon").value.trim() });
+    close();
+  };
+  if (window.innerWidth > 700) box.querySelector("#npFirst").focus();
+}
+function signaturePad(canvas, existing) {
+  const ratio = Math.min(2, window.devicePixelRatio || 1);
+  let drawn = false, drawing = false, last = null;
+  const fit = () => {
+    const rct = canvas.getBoundingClientRect();
+    canvas.width = Math.max(1, Math.round(rct.width * ratio));
+    canvas.height = Math.max(1, Math.round(rct.height * ratio));
+    const c = canvas.getContext("2d");
+    c.lineWidth = 2.2 * ratio;
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    c.strokeStyle = "#121212";
+    if (existing) {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          c.drawImage(img, 0, 0, canvas.width, canvas.height);
+        } catch {
+        }
+      };
+      img.src = existing;
+    }
+  };
+  fit();
+  if (canvas.width <= 1) requestAnimationFrame(fit);
+  const pos = (e) => {
+    const rct = canvas.getBoundingClientRect();
+    return [(e.clientX - rct.left) * ratio, (e.clientY - rct.top) * ratio];
+  };
+  canvas.addEventListener("pointerdown", (e) => {
+    drawing = true;
+    last = pos(e);
+    canvas.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drawing) return;
+    const p = pos(e), c = canvas.getContext("2d");
+    c.beginPath();
+    c.moveTo(last[0], last[1]);
+    c.lineTo(p[0], p[1]);
+    c.stroke();
+    last = p;
+    drawn = true;
+  });
+  const up = () => {
+    drawing = false;
+  };
+  canvas.addEventListener("pointerup", up);
+  canvas.addEventListener("pointercancel", up);
+  return {
+    clear() {
+      canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+      drawn = false;
+      existing = "";
+    },
+    isEmpty: () => !drawn,
+    toDataURL() {
+      const w = 360, hgt = Math.round(canvas.height / canvas.width * w) || 120;
+      const o = document.createElement("canvas");
+      o.width = w;
+      o.height = hgt;
+      o.getContext("2d").drawImage(canvas, 0, 0, w, hgt);
+      return o.toDataURL("image/png");
+    }
+  };
+}
+let siteFilter = "";
+function renderToday(root, nav2) {
+  const today = isoDate();
+  const allSites = sites();
+  if (!siteFilter) siteFilter = LS.get("site") && allSites.includes(LS.get("site")) ? LS.get("site") : allSites[0] || "";
+  if (siteFilter && !allSites.includes(siteFilter)) siteFilter = allSites[0] || "";
+  const can = state.canWrite ? "" : "disabled";
+  let h = allSites.length > 1 ? `<div class="filters" id="siteFilters">${allSites.map((s) => `<button type="button" data-site="${esc(s)}" aria-pressed="${siteFilter === s}">${esc(s)}</button>`).join("")}</div>` : "";
+  if (!state.people.length && !state.reports.length) {
+    h += `<div class="sechead"><span>${dayName(today)} ${fmtDate(today)}</span></div>
+      <button type="button" class="add" id="btnNew" ${can}>📋 יומן עבודה להיום</button>
+      <div class="empty">ממלאים בטלפון במקום הפנקס: מי עבד ומי לא מתוך רשימת הצוות, כמויות, כלי צמ״ה, הערות וחתימת ר״צ הקבלן.<br>הצוות נבנה מתוך היומן הראשון (או מראש בלשונית «צוות»). אחר כך: PDF, אקסל ווואטסאפ.</div>
+      <div class="row2"><button type="button" class="ghost" data-go="people" ${can}>＋ בניית רשימת הצוות</button></div>`;
+    root.innerHTML = h;
+    root.querySelector("#btnNew").onclick = () => openReportForm(null, { date: today });
+    root.querySelector("[data-go]").onclick = () => nav2("people");
+    return;
+  }
+  const site2 = siteFilter;
+  const rToday = reportFor(state.reports, today, site2);
+  const team = peopleForSite(state.people, site2).length;
+  h += `<div class="sechead"><span>${dayName(today)} ${fmtDate(today)}</span><span>${esc(site2 || "כל האתרים")} · ${team} בצוות</span></div>`;
+  if (rToday) {
+    const c = counts(rToday);
+    h += `<div class="stats"><div class="stat ok"><div class="v num">${c.present}</div><div class="k">עבדו היום</div></div><div class="stat ${c.absent ? "bad" : "ok"}"><div class="v num">${c.absent}</div><div class="k">לא עבדו</div></div><div class="stat ${team - c.total > 0 ? "warn" : "ok"}"><div class="v num">${Math.max(0, team - c.total)}</div><div class="k">לא סומנו</div></div></div>
+      <button type="button" class="add" id="btnOpen">📄 היומן של היום${rToday.signature ? " · חתום" : " · בלי חתימה"}</button>
+      <div class="row2"><button type="button" class="ghost" id="btnEdit" ${can}>✎ עדכון</button><button type="button" class="ghost" id="btnPdf">🖨 PDF</button></div>`;
+  } else {
+    h += `<button type="button" class="add" id="btnNew" ${can}>📋 יומן עבודה להיום</button>
+      <p class="note" style="text-align:center;margin:0 0 12px">עוד לא מולא יומן להיום${site2 ? " ב" + esc(site2) : ""}.</p>`;
+  }
+  const start = addDays(today, -dow(today));
+  h += `<div class="sechead"><span>השבוע</span><span>${fmtShort(start)}–${fmtShort(addDays(start, 6))}</span></div><div class="week">`;
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(start, i);
+    const r = reportFor(state.reports, d, site2);
+    const c = r ? counts(r) : null;
+    const future = d > today;
+    h += `<button type="button" class="day ${r ? "has" : future ? "future" : ""} ${d === today ? "today" : ""}" data-day="${d}" ${future && !r ? "disabled" : ""}><span class="dl">${DAY_LETTERS[i]}</span><span class="dn num">${Number(d.slice(8))}</span><span class="dc">${c ? c.present : future ? "" : "–"}</span></button>`;
+  }
+  h += `</div><p class="note" style="font-size:.76rem;margin:4px 2px 12px">המספר = כמה עבדו. לחיצה על יום שעבר בלי יומן פותחת טופס לאותו יום.</p>`;
+  const recent = state.reports.filter((r) => !site2 || norm(r.site) === norm(site2)).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
+  if (recent.length) {
+    h += `<div class="sechead"><span>יומנים אחרונים</span><button type="button" class="link" data-go="reports" style="padding:0;min-height:32px">הכול</button></div><div class="list">`;
+    for (const r of recent) {
+      const c = counts(r);
+      h += `<button type="button" class="rec ${c.absent ? "warn" : "ok"}" data-open="${r.id}"><div class="ttl">${dayName(r.date)} <span class="num">${fmtDate(r.date)}</span></div><div class="meta">${r.task ? `<span>${esc(r.task)}</span>` : ""}<span><b style="color:var(--sage)">${c.present} עבדו</b>${c.absent ? ` · <b style="color:var(--clay)">${c.absent} לא</b>` : ""}</span></div><div class="side"><span class="chip ${r.signature ? "c-ok" : "c-grey"}">${r.signature ? "חתום" : "בלי חתימה"}</span></div></button>`;
+    }
+    h += `</div>`;
+  }
+  root.innerHTML = h;
+  root.querySelectorAll("[data-site]").forEach((b) => b.onclick = () => {
+    siteFilter = b.dataset.site;
+    LS.set("site", siteFilter);
+    renderToday(root, nav2);
+  });
+  const bn = root.querySelector("#btnNew");
+  if (bn) bn.onclick = () => openReportForm(null, { date: today, site: site2 });
+  const bo = root.querySelector("#btnOpen");
+  if (bo) bo.onclick = () => showReport(rToday.id);
+  const be = root.querySelector("#btnEdit");
+  if (be) be.onclick = () => openReportForm(rToday, {});
+  const bp = root.querySelector("#btnPdf");
+  if (bp) bp.onclick = () => printReports([rToday.id]);
+  root.querySelectorAll("[data-go]").forEach((b) => b.onclick = () => nav2(b.dataset.go));
+  root.querySelectorAll("[data-open]").forEach((b) => b.onclick = () => showReport(b.dataset.open));
+  root.querySelectorAll("[data-day]").forEach((b) => b.onclick = () => {
+    const d = b.dataset.day;
+    const r = reportFor(state.reports, d, site2);
+    if (r) showReport(r.id);
+    else if (state.canWrite) openReportForm(null, { date: d, site: site2 });
+  });
+}
+let showInactive = false;
+function renderPeople(root, nav2, focusId) {
+  const all = state.people.slice().sort((a, b) => (a.role === "operator") - (b.role === "operator") || fullName(a).localeCompare(fullName(b), "he"));
+  const list = all.filter((p) => showInactive || p.active !== false);
+  const inactive = all.length - all.filter((p) => p.active !== false).length;
+  const mx = monthMatrix(state.reports, monthOf(isoDate()), "", monthDays(monthOf(isoDate())));
+  let h = `<button type="button" class="add" id="btnAdd" ${state.canWrite ? "" : "disabled"}>＋ הוספת פועל / מפעיל</button>`;
+  if (!all.length) h += `<div class="empty">הרשימה ריקה. מוסיפים כל פועל ומפעיל שעובד באתר: שם, תפקיד, קבלן ואתר. ביומן היומי מסמנים לכל אחד «עבד» / «לא עבד».<br><small>בלי מספרי תעודת זהות.</small></div>`;
+  for (const role of ["worker", "operator"]) {
+    const items = list.filter((p) => (p.role || "worker") === role);
+    if (!items.length) continue;
+    h += `<div class="sechead"><span>${ROLES[role].plural}</span><span>${items.length}</span></div><div class="list">`;
+    for (const p of items) {
+      const m = mx.rows.find((x) => x.id === p.id);
+      const meta = [p.contractor && `<span>${esc(p.contractor)}</span>`, p.site && `<span>${esc(p.site)}</span>`, m && `<span>החודש: <b style="color:var(--sage)">${m.present}</b> ימים${m.absent ? ` · <b style="color:var(--clay)">${m.absent}</b> לא` : ""}</span>`, p.active === false && `<span>לא פעיל</span>`].filter(Boolean);
+      h += `<button type="button" class="rec ${p.active === false ? "" : "ok"}" data-p="${p.id}"><div class="ttl">${esc(fullName(p))}</div><div class="meta">${meta.join("")}</div><div class="side">${p.phone ? `<span class="chip c-grey num">${esc(p.phone)}</span>` : ""}</div></button>`;
+    }
+    h += `</div>`;
+  }
+  if (inactive) h += `<div class="row2" style="margin-top:12px"><button type="button" class="ghost" id="togInactive">${showInactive ? "הסתרת" : "הצגת"} ${inactive} לא פעילים</button></div>`;
+  root.innerHTML = h;
+  root.querySelector("#btnAdd").onclick = () => editPerson(null);
+  const tg = root.querySelector("#togInactive");
+  if (tg) tg.onclick = () => {
+    showInactive = !showInactive;
+    renderPeople(root);
+  };
+  root.querySelectorAll("[data-p]").forEach((b) => b.onclick = () => editPerson(personById(b.dataset.p)));
+  if (focusId && personById(focusId)) editPerson(personById(focusId));
+}
+function editPerson(p) {
+  const isNew = !p;
+  p = p || { role: "worker", first: "", last: "", contractor: contractors().length === 1 ? contractors()[0] : "", site: sites().length === 1 ? sites()[0] : "", phone: "", note: "", active: true };
+  const can = state.canWrite ? "" : "disabled";
+  const sh = openSheet(`<h2>${isNew ? "פועל / מפעיל חדש" : esc(fullName(p))}</h2>
+    <div class="f"><label>תפקיד</label><div class="opts"><button type="button" class="opt" data-role="worker" aria-pressed="${p.role !== "operator"}">פועל</button><button type="button" class="opt" data-role="operator" aria-pressed="${p.role === "operator"}">מפעיל<small style="display:block;font-weight:400;font-size:.76rem">כלי צמ״ה</small></button></div></div>
+    <div class="grid2"><div class="f"><label>שם פרטי</label><input type="text" id="pFirst" value="${esc(p.first || "")}" ${can}></div><div class="f"><label>שם משפחה</label><input type="text" id="pLast" value="${esc(p.last || "")}" ${can}></div></div>
+    <div class="grid2"><div class="f"><label>קבלן / חברה</label><input type="text" id="pCon" value="${esc(p.contractor || "")}" list="conOpts" ${can}>${datalist("conOpts", contractors())}</div><div class="f"><label>אתר</label><input type="text" id="pSite" value="${esc(p.site || "")}" list="siteOpts" placeholder="ריק = כל האתרים" ${can}>${datalist("siteOpts", sites())}</div></div>
+    <div class="grid2"><div class="f"><label>טלפון (לא חובה)</label><input type="tel" id="pPhone" value="${esc(p.phone || "")}" ${can}></div><div class="f"><label>פעיל</label><div class="opts"><button type="button" class="opt" data-act="1" aria-pressed="${p.active !== false}">כן</button><button type="button" class="opt" data-act="0" aria-pressed="${p.active === false}">לא</button></div></div></div>
+    <div class="f"><label>הערה (עובדות תפעוליות בלבד)</label><input type="text" id="pNote" value="${esc(p.note || "")}" placeholder="למשל: נהג טנדר, מגיע מבאר שבע" ${can}></div>
+    <p class="note">בלי מספר תעודת זהות.${!isNew && p.createdAt ? " נוסף " + fmtDate(p.createdAt.slice(0, 10)) + "." : ""}</p>
+    <button type="button" class="add" id="pSave" ${can}>${isNew ? "הוספה" : "שמירה"}</button>
+    ${isNew ? "" : `<div class="row2"><button type="button" class="del" id="pDel" ${can}>מחיקה מהרשימה</button></div>`}`);
+  let role = p.role === "operator" ? "operator" : "worker", active = p.active !== false;
+  sh.querySelectorAll("[data-role]").forEach((b) => b.onclick = () => {
+    role = b.dataset.role;
+    sh.querySelectorAll("[data-role]").forEach((x) => x.setAttribute("aria-pressed", x.dataset.role === role));
+  });
+  sh.querySelectorAll("[data-act]").forEach((b) => b.onclick = () => {
+    active = b.dataset.act === "1";
+    sh.querySelectorAll("[data-act]").forEach((x) => x.setAttribute("aria-pressed", x.dataset.act === "1" === active));
+  });
+  sh.querySelector("#pSave").onclick = async () => {
+    const first = sh.querySelector("#pFirst").value.trim(), last = sh.querySelector("#pLast").value.trim();
+    if (!first && !last) {
+      toast("צריך שם", "bad");
+      sh.querySelector("#pFirst").focus();
+      return;
+    }
+    const dup = state.people.find((x) => x.id !== p.id && fullName(x) === fullName({ first, last }) && (x.contractor || "") === sh.querySelector("#pCon").value.trim());
+    if (dup && !await confirmBox("כבר יש " + fullName(dup) + " ברשימה. להוסיף בכל זאת?", { ok: "להוסיף" })) return;
+    try {
+      await savePerson({ ...p, first, last, role, active, contractor: sh.querySelector("#pCon").value.trim(), site: sh.querySelector("#pSite").value.trim(), phone: sh.querySelector("#pPhone").value.trim(), note: sh.querySelector("#pNote").value.trim() });
+      closeSheet();
+      toast(isNew ? "נוסף לצוות" : "נשמר");
+    } catch (e) {
+      toast("השמירה נכשלה: " + (e.message || e), "bad");
+    }
+  };
+  const del = sh.querySelector("#pDel");
+  if (del) del.onclick = async () => {
+    if (await confirmBox("למחוק את " + fullName(p) + " מהרשימה? היומנים שכבר נשמרו נשארים עם השם. אפשר במקום זה לסמן «לא פעיל».", { ok: "מחק", danger: true })) {
+      try {
+        await deletePerson(p.id);
+        closeSheet();
+        toast("נמחק");
+      } catch {
+        toast("נכשל", "bad");
+      }
+    }
+  };
+}
+let month = "", site = "";
+function renderExport(root) {
+  if (!month) month = monthOf(isoDate());
+  const allSites = sites();
+  if (site && !allSites.includes(site)) site = "";
+  const days = monthDays(month);
+  const mx = monthMatrix(state.reports, month, site, days);
+  const monthReports = state.reports.filter((r) => r.date.startsWith(month) && (!norm(site) || norm(r.site) === norm(site))).sort((a2, b) => a2.date.localeCompare(b.date));
+  let h = `<div class="monthnav"><button type="button" class="ghost small" id="mPrev" aria-label="חודש קודם">›</button><span class="mname">${monthName(month)}</span><button type="button" class="ghost small" id="mNext" aria-label="חודש הבא" ${month >= monthOf(isoDate()) ? "disabled" : ""}>‹</button></div>`;
+  if (allSites.length > 1) h += `<div class="filters" id="siteFilters"><button type="button" data-site="" aria-pressed="${!site}">כל האתרים</button>${allSites.map((s) => `<button type="button" data-site="${esc(s)}" aria-pressed="${site === s}">${esc(s)}</button>`).join("")}</div>`;
+  h += `<div class="stats"><div class="stat"><div class="v num">${mx.reports}</div><div class="k">יומנים</div></div><div class="stat"><div class="v num">${mx.reportDays.length}</div><div class="k">ימי דיווח</div></div><div class="stat"><div class="v num">${mx.rows.length}</div><div class="k">אנשים</div></div></div>`;
+  if (!mx.reports) {
+    h += `<div class="empty">אין יומנים ב${monthName(month)}${site ? " ב" + esc(site) : ""}.</div>`;
+  } else {
+    h += `<div class="sechead"><span>נוכחות חודשית · מי עבד כמה ימים</span></div>
+      <div class="row2"><button type="button" class="ghost" id="xCsv">📊 אקסל (CSV)</button><button type="button" class="ghost" id="xPdf">🖨 טבלה ל-PDF</button></div>
+      <p class="note" style="margin:0 0 10px;font-size:.8rem">שורה לכל אדם, עמודה לכל יום: 1 = עבד, 0 = לא עבד, ריק = לא דווח. מתאים לסיכום לקבלן.</p>
+      <div class="mxwrap"><table class="t mx"><thead><tr><th>שם</th>${days.filter((d) => mx.reportDays.includes(d)).map((d) => `<th class="num">${Number(d.slice(8))}<br><small>${DAY_LETTERS[dow(d)]}</small></th>`).join("")}<th>עבד</th><th>לא</th></tr></thead><tbody>`;
+    for (const p2 of mx.rows) h += `<tr><td class="nm">${esc(p2.name)}${p2.role === "operator" ? " <small>(מפעיל)</small>" : ""}${p2.contractor ? `<br><small>${esc(p2.contractor)}</small>` : ""}</td>${days.filter((d) => mx.reportDays.includes(d)).map((d) => `<td class="c ${p2.days[d] || ""}">${p2.days[d] === "in" ? "✓" : p2.days[d] === "out" ? "✕" : ""}</td>`).join("")}<td class="num"><b>${p2.present}</b></td><td class="num">${p2.absent || ""}</td></tr>`;
+    h += `<tr class="tot"><td>סה״כ עבדו</td>${days.filter((d) => mx.reportDays.includes(d)).map((d) => `<td class="num">${mx.perDay[d]}</td>`).join("")}<td></td><td></td></tr></tbody></table></div>
+      <div class="sechead" style="margin-top:16px"><span>כל יומני החודש</span><span>${monthReports.length}</span></div>
+      <div class="row2"><button type="button" class="ghost" id="xAll">🖨 כל היומנים ל-PDF (${monthReports.length})</button></div>
+      <p class="note" style="font-size:.8rem">דף לכל יום, במבנה הפנקס: ${monthReports.map((r) => fmtShort(r.date)).join(", ")}.</p>`;
+  }
+  root.innerHTML = h;
+  root.querySelector("#mPrev").onclick = () => {
+    month = addMonths(month, -1);
+    renderExport(root);
+  };
+  root.querySelector("#mNext").onclick = () => {
+    month = addMonths(month, 1);
+    renderExport(root);
+  };
+  root.querySelectorAll("[data-site]").forEach((b) => b.onclick = () => {
+    site = b.dataset.site;
+    renderExport(root);
+  });
+  const c = root.querySelector("#xCsv");
+  if (c) c.onclick = () => download("נוכחות-" + month + (site ? "-" + site : "") + ".csv", matrixCsv(mx), "text/csv");
+  const p = root.querySelector("#xPdf");
+  if (p) p.onclick = () => printMatrix(mx);
+  const a = root.querySelector("#xAll");
+  if (a) a.onclick = () => printReports(monthReports.map((r) => r.id));
+}
+function openSettings() {
+  const s = state.settings;
+  const sh = openSheet(`<h2>הגדרות</h2>
+    <div class="f"><label>מחלקה (ברירת מחדל לדוח חדש)</label><input type="text" id="sDep" value="${esc(s.department || "")}" placeholder="למשל: הקמה" ${state.canWrite ? "" : "disabled"}></div>
+    <div class="f"><label>קישור לכלי (לשיתוף)</label><input type="text" id="sUrl" value="${esc(s.shareUrl || "")}" style="direction:ltr" placeholder="https://claude.ai/artifact/…" ${state.canWrite ? "" : "disabled"}></div>
+    <p class="note">${state.me ? "מחובר: " + esc(state.me.name || "") : "לא מזוהה"} · ${state.canWrite ? "הרשאת כתיבה" : "קריאה בלבד"} · ${state.people.length} אנשים, ${state.reports.length} דוחות</p>
+    <p class="note">בלי מספרי תעודת זהות. הערות על אנשים: עובדות תפעוליות בלבד.</p>
+    <button type="button" class="add" id="sSave" ${state.canWrite ? "" : "disabled"}>שמירה</button>`);
+  sh.querySelector("#sSave").onclick = async () => {
+    try {
+      await saveSettings({ department: sh.querySelector("#sDep").value.trim(), shareUrl: sh.querySelector("#sUrl").value.trim() });
+      closeSheet();
+      toast("נשמר");
+    } catch {
+      toast("לא נשמר", "bad");
+    }
+  };
+}
+const APP_VERSION = 1;
+const VIEWS = { today: renderToday, people: renderPeople, reports: renderReports, export: renderExport };
+let current = "today", arg = null;
+function nav(view, a) {
+  if (!VIEWS[view]) return;
+  current = view;
+  arg = a || null;
+  $$("#tabs .tab").forEach((t) => t.setAttribute("aria-selected", t.dataset.view === view));
+  render();
+  arg = null;
+}
+function render() {
+  const root = $("#view");
+  if (!root) return;
+  if (!state.ready) {
+    root.innerHTML = '<div class="empty">טוען…</div>';
+    return;
+  }
+  VIEWS[current](root, nav, arg);
+  const n = state.people.filter((p) => p.active !== false).length;
+  const b = $("#badgePeople");
+  b.hidden = !n;
+  b.textContent = n;
+  const nb = $("#netBar");
+  if (state.offline) {
+    nb.hidden = false;
+    $("#netMsg").textContent = state.db ? "המאגר לא נענה; הנתונים אולי לא עדכניים." : "אין חיבור למאגר הנתונים; פותחים את הכלי מתוך Claude.";
+  } else nb.hidden = true;
+}
+function boot() {
+  $("#verLabel").textContent = "v" + APP_VERSION;
+  $$("#tabs .tab").forEach((t) => t.onclick = () => nav(t.dataset.view));
+  $("#btnSettings").onclick = openSettings;
+  onChange(() => {
+    $("#app").classList.remove("skel");
+    render();
+  });
+  render();
+  connect().catch(() => {
+    state.ready = true;
+    state.offline = true;
+    render();
+  });
+  const route = () => {
+    if (!/^#new$/.test(location.hash || "")) return;
+    history.replaceState(null, "", location.pathname + location.search);
+    const go = () => openReportForm(null, {});
+    if (state.ready) go();
+    else {
+      const off = onChange(() => {
+        if (state.ready) {
+          off();
+          go();
+        }
+      });
+    }
+  };
+  window.addEventListener("hashchange", route);
+  route();
+  const hot = window.claude && window.claude.hot;
+  if (hot && typeof hot.snapshot === "function") hot.snapshot(() => ({ view: current, draft: draftSnapshot() }));
+  if (hot && typeof hot.ready === "function") hot.ready((d) => {
+    if (!d) return;
+    if (d.view && VIEWS[d.view]) nav(d.view);
+    if (d.draft) {
+      const go = () => openReportForm(d.draft.id ? state.reports.find((r) => r.id === d.draft.id) || null : null, { draft: d.draft });
+      if (state.ready) go();
+      else {
+        const off = onChange(() => {
+          if (state.ready) {
+            off();
+            go();
+          }
+        });
+      }
+    }
+  });
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+else boot();
+window.__avoda = { state, nav, LAST };</script>
+  <style rel="stylesheet" crossorigin>/* ברנד BELECTRIC: אדום #E40033, אפור #666B6E, ענבר #FFAA00, ירוק #9AC339, כחול #3199CC, פונט עברי Alef. ערכה בהירה בלבד. */
+:root{
+  --sand:#F2F2F2; --paper:#FFFFFF; --line:#D9DADA; --line2:#ECEDED;
+  --ink:#121212; --ink2:#3F4447; --ink3:#666B6E;
+  --pv:#E40033; --pv-soft:#FDE7EC;
+  --amber:#B87400; --amber-fill:#FFAA00; --amber-soft:#FFF3D6;
+  --clay:#B30027; --clay-soft:#F9DEE3;
+  --sage:#4F7F0B; --sage-fill:#9AC339; --sage-soft:#EEF5DE;
+  --info:#1E7FB0; --info-fill:#3199CC; --info-soft:#E3F1F8;
+  --on-accent:#fff;
+  --shadow:0 1px 2px rgba(18,18,18,.06),0 4px 14px -6px rgba(18,18,18,.14);
+  --r:6px; color-scheme:light;
+  --display:"Alef","Heebo",Arial,sans-serif; --ui:"Alef","Heebo",Arial,sans-serif;
+}
+*{box-sizing:border-box}
+body{background:var(--sand);color:var(--ink);font-family:var(--ui);font-size:16px;line-height:1.5;-webkit-text-size-adjust:100%}
+body.noscroll{overflow:hidden}
+#app{direction:rtl;max-width:760px;margin:0 auto;padding:12px 16px 90px}
+#app.skel main{min-height:40vh}
+h1,h2,h3{margin:0;text-wrap:balance}
+button{font-family:inherit;font-size:inherit;cursor:pointer}
+:focus-visible{outline:3px solid var(--pv);outline-offset:2px;border-radius:6px}
+.num{font-variant-numeric:tabular-nums;direction:ltr;unicode-bidi:isolate}
+a{color:var(--info)}
+
+/* header */
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 2px 12px}
+.top h1{font-family:var(--display);font-weight:700;font-size:1.3rem;letter-spacing:-.01em;display:flex;align-items:center;gap:10px}
+.top h1 .mark{display:inline-block;width:14px;height:14px;border-radius:50%;background:var(--pv);box-shadow:0 0 0 3px var(--paper),0 0 0 5px var(--ink3);flex:none}
+.top .side{display:flex;align-items:center;gap:8px}
+.top .site{font-size:.74rem;color:var(--ink3);font-weight:700;text-align:left;line-height:1.3}
+.top .site b{display:block;color:var(--pv);font-size:.86rem;letter-spacing:.14em;font-weight:700}
+.gear{background:var(--paper);border:1px solid var(--line);border-radius:50%;width:44px;height:44px;font-size:1.2rem;color:var(--ink2);display:grid;place-items:center}
+.netbar{background:var(--amber-soft);border:1px solid var(--amber);border-radius:var(--r);padding:9px 12px;font-size:.84rem;margin-bottom:10px;font-weight:600}
+
+/* tabs */
+.tabs{display:flex;gap:4px;background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:4px;margin-bottom:14px;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:1 0 auto;position:relative;background:none;border:0;border-radius:4px;padding:10px 10px;font-weight:700;font-size:.9rem;color:var(--ink3);min-height:44px;white-space:nowrap}
+.tab[aria-selected="true"]{background:var(--ink);color:var(--sand)}
+.tbadge{position:absolute;top:4px;inset-inline-end:4px;background:var(--pv);color:#fff;border-radius:99px;font-size:.66rem;min-width:18px;height:18px;line-height:18px;padding:0 5px;font-weight:700}
+.tab[aria-selected="true"] .tbadge{background:var(--amber-fill);color:var(--ink)}
+
+/* cards */
+.card{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;box-shadow:var(--shadow);margin-bottom:12px}
+.card h2{font-family:var(--display);font-weight:700;font-size:1.05rem;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card h2 small{font-size:.78rem;color:var(--ink3);font-weight:500}
+.sechead{display:flex;align-items:baseline;justify-content:space-between;margin:14px 2px 8px;font-size:.8rem;color:var(--ink3);font-weight:700;letter-spacing:.04em}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.stat{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;text-align:center}
+.stat .v{font-family:var(--display);font-weight:700;font-size:1.6rem;line-height:1.1}
+.stat .k{font-size:.74rem;color:var(--ink3);margin-top:2px;font-weight:600}
+.stat.bad .v{color:var(--clay)} .stat.warn .v{color:var(--amber)} .stat.ok .v{color:var(--sage)}
+
+/* buttons */
+.add{width:100%;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--pv);color:var(--on-accent);border:0;border-radius:4px;padding:15px;font-size:1.02rem;font-weight:700;margin-bottom:8px;min-height:48px}
+.add:hover{background:var(--clay)} .add:active{transform:translateY(1px)}
+.add.danger{background:var(--clay)}
+.add[disabled]{opacity:.5;cursor:default}
+.row2{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}
+.ghost{flex:1;background:var(--paper);color:var(--ink);border:1px solid var(--ink3);border-radius:4px;padding:11px 12px;font-weight:700;font-size:.88rem;min-height:44px;text-decoration:none;text-align:center;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.ghost:hover{border-color:var(--pv);color:var(--pv)}
+.ghost.small{flex:0 0 auto;padding:8px 12px;font-size:.8rem;min-height:40px}
+.link{background:none;border:0;color:var(--info);font-weight:700;padding:8px 4px;min-height:40px;text-decoration:underline}
+.del{background:none;border:0;color:var(--ink3);font-size:.78rem;padding:8px 10px;font-weight:600;min-height:40px}
+.del:hover{color:var(--clay)}
+
+/* list rows */
+.list{display:flex;flex-direction:column;gap:9px}
+.rec{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center;text-align:start;width:100%;color:inherit;font:inherit;cursor:pointer}
+.rec:hover{border-color:var(--ink3)}
+.rec.ok{border-inline-start:4px solid var(--sage-fill)} .rec.warn{border-inline-start:4px solid var(--amber-fill)} .rec.bad{border-inline-start:4px solid var(--pv)}
+.rec .ttl{font-weight:700;font-size:.98rem}
+.rec .meta{grid-column:1;font-size:.79rem;color:var(--ink3);display:flex;flex-wrap:wrap;gap:3px 10px}
+.rec .side{grid-row:span 2;display:flex;flex-direction:column;gap:5px;align-items:flex-end}
+.chip{display:inline-block;border-radius:99px;padding:3px 10px;font-size:.72rem;font-weight:700;white-space:nowrap;border:1px solid transparent}
+.c-ok{background:var(--sage-soft);color:var(--sage);border-color:var(--sage-fill)}
+.c-warn{background:var(--amber-soft);color:var(--amber);border-color:var(--amber-fill)}
+.c-bad{background:var(--clay-soft);color:var(--clay);border-color:var(--clay)}
+.c-info{background:var(--info-soft);color:var(--info);border-color:var(--info-fill)}
+.c-grey{background:var(--line2);color:var(--ink2);border-color:var(--ink3)}
+.empty{background:var(--paper);border:1px dashed var(--line);border-radius:var(--r);padding:26px 18px;text-align:center;color:var(--ink3);font-size:.92rem}
+.note{font-size:.84rem;color:var(--ink2);line-height:1.5}
+.note.warn{background:var(--amber-soft);border:1px solid var(--amber);border-radius:var(--r);padding:10px 12px}
+.note.bad{background:var(--clay-soft);border:1px solid var(--clay);border-radius:var(--r);padding:10px 12px}
+.foot{margin-top:28px;text-align:center;font-size:.72rem;color:var(--ink3)}
+
+/* sheet */
+.scrim{position:fixed;inset:0;background:rgba(10,14,18,.55);display:flex;align-items:flex-end;justify-content:center;z-index:40}
+.sheet{direction:rtl;background:var(--sand);width:100%;max-width:600px;max-height:94vh;overflow-y:auto;border-radius:12px 12px 0 0;padding:8px 16px 28px;border:1px solid var(--line)}
+.grab{width:42px;height:4px;border-radius:99px;background:var(--line);margin:8px auto 14px}
+.sheet h2{font-family:var(--display);font-weight:700;font-size:1.25rem;margin-bottom:14px;padding-inline-start:10px;border-inline-start:4px solid var(--pv)}
+.sheet h3{font-size:.9rem;color:var(--ink2);margin:16px 0 8px;font-weight:700}
+.confirm-msg{margin:0 0 16px;font-size:.95rem}
+
+/* forms */
+.f{margin-bottom:14px}
+.f>label{display:block;font-size:.8rem;font-weight:700;color:var(--ink2);margin-bottom:5px}
+.f .hint{font-size:.74rem;color:var(--ink3);font-weight:400;margin-top:4px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+input[type=text],input[type=number],input[type=date],input[type=time],input[type=tel],select,textarea{width:100%;font-family:var(--ui);font-size:1rem;padding:11px 12px;border-radius:4px;border:1px solid var(--line);background:var(--paper);color:var(--ink);min-height:46px}
+input:focus,select:focus,textarea:focus{border-color:var(--pv);outline:none;box-shadow:0 0 0 3px var(--pv-soft)}
+input[type=number],input[type=date],input[type=time],input[type=tel]{direction:ltr;text-align:right}
+textarea{min-height:60px;resize:vertical}
+.opts{display:flex;flex-wrap:wrap;gap:8px}
+.opt{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:10px 14px;font-weight:700;font-size:.9rem;color:var(--ink2);flex:1 1 auto;min-height:46px}
+.opt[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--sand)}
+.opt.ok[aria-pressed="true"]{background:var(--sage);border-color:var(--sage)}
+.opt.bad[aria-pressed="true"]{background:var(--pv);border-color:var(--pv)}
+.opt.down[aria-pressed="true"]{background:var(--clay);border-color:var(--clay)}
+
+/* checklist in the weekly form */
+.chk{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;margin-bottom:8px}
+.chk.bad{border-color:var(--pv);background:#FFF8F9}
+.chk .q{font-size:.92rem;font-weight:600;margin-bottom:8px;line-height:1.4}
+.chk .vx{display:flex;gap:8px}
+.vx button{flex:1;min-height:46px;border-radius:4px;border:1px solid var(--line);background:var(--paper);font-weight:700;font-size:1rem;color:var(--ink2)}
+.vx .v[aria-pressed="true"]{background:var(--sage);border-color:var(--sage);color:#fff}
+.vx .x[aria-pressed="true"]{background:var(--pv);border-color:var(--pv);color:#fff}
+.chk textarea{margin-top:8px;min-height:44px;font-size:.92rem}
+.allok{display:flex;justify-content:flex-end;margin:0 0 10px}
+.prog{position:sticky;top:0;z-index:5;background:var(--sand);padding:6px 0 8px;font-size:.8rem;color:var(--ink3);font-weight:700;display:flex;justify-content:space-between;align-items:center}
+.prog i{display:block;height:5px;border-radius:99px;background:var(--line2);flex:1;margin-inline-start:10px;overflow:hidden}
+.prog i b{display:block;height:100%;background:var(--sage-fill);width:0}
+
+/* signature */
+.sig{border:1px dashed var(--ink3);border-radius:var(--r);background:var(--paper);display:block;width:100%;height:120px;touch-action:none}
+.sigrow{display:flex;justify-content:space-between;align-items:center;margin-top:4px}
+.photos{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.photos img{width:72px;height:72px;object-fit:cover;border-radius:4px;border:1px solid var(--line)}
+.filebtn{display:inline-flex;align-items:center;gap:6px;background:var(--paper);border:1px solid var(--ink3);border-radius:4px;padding:9px 12px;font-weight:700;font-size:.84rem;min-height:44px;cursor:pointer}
+.filebtn input{display:none}
+
+/* toast */
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:var(--ink);color:var(--sand);padding:10px 18px;border-radius:99px;font-weight:700;font-size:.9rem;opacity:0;transition:.2s;z-index:60;pointer-events:none;max-width:92vw;text-align:center}
+#toast.show{opacity:1;transform:translateX(-50%)}
+#toast.bad{background:var(--clay)}
+
+/* detail tables */
+table.t{width:100%;border-collapse:collapse;font-size:.86rem}
+table.t th,table.t td{border-bottom:1px solid var(--line2);padding:7px 6px;text-align:start;vertical-align:top}
+table.t th{color:var(--ink3);font-weight:700;font-size:.76rem}
+.vmark{font-weight:900;font-size:1.05rem} .vmark.ok{color:var(--sage)} .vmark.bad{color:var(--pv)}
+.defrow{display:grid;grid-template-columns:1fr auto;gap:4px 10px;background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:11px 13px;border-inline-start:4px solid var(--amber-fill)}
+.defrow.down{border-inline-start-color:var(--pv)} .defrow.closed{border-inline-start-color:var(--sage-fill);opacity:.8}
+.defrow .t1{font-weight:700;font-size:.94rem} .defrow .t2{font-size:.8rem;color:var(--ink3);grid-column:1}
+.defrow .act{grid-row:span 2;display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.filters{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.filters button{background:var(--paper);border:1px solid var(--line);border-radius:99px;padding:6px 12px;font-size:.8rem;font-weight:700;color:var(--ink2);min-height:36px}
+.filters button[aria-pressed="true"]{background:var(--ink);color:var(--sand);border-color:var(--ink)}
+.copy{display:flex;gap:6px}
+.copy input{flex:1;font-size:.84rem;direction:ltr}
+.svcbar{height:8px;border-radius:99px;background:var(--line2);overflow:hidden;margin:6px 0}
+.svcbar b{display:block;height:100%;background:var(--sage-fill)} .svcbar.soon b{background:var(--amber-fill)} .svcbar.due b{background:var(--pv)}
+
+/* ===== הדפסה: הטופס כמו המקור, דף לכל בדיקה ===== */
+.print-only{display:none}
+@media print{
+  @page{size:A4;margin:12mm}
+  body{background:#fff;color:#000;font-size:11pt}
+  #app{display:none}
+  .scrim,#toast{display:none!important}
+  .print-only{display:block;direction:rtl}
+  .pform{page-break-after:always;break-after:page;font-family:"Alef",Arial,sans-serif}
+  .pform:last-child{page-break-after:auto;break-after:auto}
+  .pform .ph{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #E40033;padding-bottom:6px;margin-bottom:10px}
+  .pform .ph .brand{font-weight:900;letter-spacing:.14em;color:#E40033;font-size:13pt}
+  .pform .ph .brand small{display:block;letter-spacing:0;color:#666B6E;font-size:9pt;font-weight:700}
+  .pform h1{font-size:15pt;margin:0 0 8px;text-align:center}
+  .pform .hdr{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px 12px;font-size:10.5pt;margin-bottom:8px}
+  .pform .hdr div{border-bottom:1px solid #999;padding:3px 0}
+  .pform .hdr b{color:#333;font-weight:700}
+  .pform .legend{font-size:9.5pt;color:#333;margin-bottom:6px}
+  .pform table{width:100%;border-collapse:collapse;font-size:10pt;margin-bottom:8px}
+  .pform th,.pform td{border:1px solid #444;padding:4px 6px;text-align:start;vertical-align:top}
+  .pform th{background:#eee;font-weight:700}
+  .pform td.vx{text-align:center;width:11mm;font-weight:900;font-size:12pt}
+  .pform td.vx.ok{color:#4F7F0B} .pform td.vx.bad{color:#E40033}
+  .pform tr.grp td{background:#f4f4f4;font-weight:700}
+  .pform td.notes{width:38%}
+  .pform .sum{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px 12px;font-size:10.5pt;margin:8px 0}
+  .pform .sum .box{border:1px solid #444;padding:3px 8px;font-weight:700}
+  .pform .sum .box.on{background:#121212;color:#fff}
+  .pform .lines div{border-bottom:1px solid #999;padding:3px 0;font-size:10.5pt;min-height:20px}
+  .pform .psig{display:flex;align-items:flex-end;gap:12px;margin-top:6px;font-size:10.5pt}
+  .pform .psig img{height:16mm;border-bottom:1px solid #444}
+  .pform .notes-list{font-size:9.5pt;color:#333;margin-top:8px;border-top:1px solid #999;padding-top:6px}
+  .pform .notes-list div{margin-bottom:3px}
+  .pform .photos img{height:30mm;margin:2mm;border:1px solid #999}
+  .pform .ft{font-size:8.5pt;color:#666;margin-top:6px;display:flex;justify-content:space-between}
+}
+@media (max-width:420px){ .grid3{grid-template-columns:1fr 1fr} .stats{gap:6px} .stat{padding:8px} .stat .v{font-size:1.35rem} }
+
+/* ===== יומן עבודה: נוכחות ===== */
+.att{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;display:grid;grid-template-columns:1fr auto;gap:6px 10px;align-items:center}
+.att.in{border-inline-start:4px solid var(--sage-fill)} .att.out{border-inline-start:4px solid var(--pv);background:#FFF8F9}
+.att .nm{font-weight:700;font-size:.98rem;line-height:1.3} .att .nm small{display:block;font-weight:400;font-size:.76rem;color:var(--ink3)}
+.att .io{display:flex;gap:6px}
+.att .io button{min-height:44px;min-width:64px;padding:0 12px;border-radius:4px;border:1px solid var(--line);background:var(--paper);font-weight:700;font-size:.92rem;color:var(--ink2)}
+.att .io .in[aria-pressed="true"]{background:var(--sage);border-color:var(--sage);color:#fff}
+.att .io .out[aria-pressed="true"]{background:var(--pv);border-color:var(--pv);color:#fff}
+.att .nt{grid-column:1/-1;min-height:40px;padding:8px 10px;font-size:.9rem}
+.qrow{display:grid;grid-template-columns:1fr 100px auto;gap:6px;margin-bottom:6px;align-items:center}
+.qrow input{min-height:44px}
+.qrow .x{padding:8px;min-width:40px;font-size:1rem}
+.week{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:4px}
+.day{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:6px 2px;display:flex;flex-direction:column;align-items:center;gap:1px;min-height:62px;color:var(--ink2)}
+.day .dl{font-size:.7rem;color:var(--ink3);font-weight:700} .day .dn{font-weight:700;font-size:1rem} .day .dc{font-size:.8rem;color:var(--ink3)}
+.day.has{border-color:var(--sage-fill);background:var(--sage-soft)} .day.has .dc{color:var(--sage);font-weight:700}
+.day.today{outline:2px solid var(--ink);outline-offset:-2px}
+.day.future,.day[disabled]{opacity:.45;cursor:default}
+.monthnav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.monthnav .mname{font-family:var(--display);font-weight:700;font-size:1.1rem}
+.mxwrap{overflow-x:auto;background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:4px}
+table.mx{min-width:100%;white-space:nowrap} table.mx th,table.mx td{padding:5px 4px;text-align:center;font-size:.8rem}
+table.mx td.nm,table.mx th:first-child{text-align:start;position:sticky;inset-inline-start:0;background:var(--paper)}
+table.mx td.c.in{color:var(--sage);font-weight:700} table.mx td.c.out{color:var(--clay);font-weight:700}
+table.mx tr.tot td{font-weight:700;border-top:2px solid var(--line)}
+.ghost.small[aria-label]{font-size:1.3rem;min-width:44px}
+a.ghost{flex:1}</style>
+</head><body>
+<title>יומן עבודה יומי</title>
+<meta name="claude:search" content="יומן עבודה יומי לאתר הקמה: דוח נוכחות יומי שממלאים בטלפון, מי עבד ומי לא עבד מתוך רשימת הצוות, כמויות שבוצעו, כלי צמ״ה ומפעילים, הערות וחתימה. מחליף את פנקס יומן העבודה המודפס. ייצוא לדוח PDF, לטבלת נוכחות חודשית באקסל ולטקסט לוואטסאפ. Daily site work log and attendance report with export.">
+<script>document.documentElement.lang="he";document.documentElement.dir="rtl";</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alef:wght@400;700&family=Heebo:wght@400;500;700;900&display=swap">
+
+<div id="app" class="skel">
+  <div class="netbar" id="netBar" role="status" aria-live="polite" hidden><span id="netMsg"></span></div>
+  <header class="top">
+    <h1><span class="mark" aria-hidden="true"></span><span>יומן עבודה יומי</span></h1>
+    <div class="side">
+      <span class="site" id="siteName"><b>BELECTRIC</b><span id="siteLabel">דוח נוכחות</span></span>
+      <button class="gear" id="btnSettings" type="button" aria-label="הגדרות" title="הגדרות">⚙</button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" id="tabs">
+    <button class="tab" role="tab" data-view="today" aria-selected="true">היום</button>
+    <button class="tab" role="tab" data-view="people" aria-selected="false">צוות<span class="tbadge" id="badgePeople" hidden></span></button>
+    <button class="tab" role="tab" data-view="reports" aria-selected="false">דוחות</button>
+    <button class="tab" role="tab" data-view="export" aria-selected="false">ייצוא</button>
+  </nav>
+
+  <main id="view" role="tabpanel"></main>
+  <footer class="foot">יומן עבודה · BELECTRIC · <span id="verLabel"></span></footer>
+</div>
+<div id="printArea" class="print-only" aria-hidden="true"></div>
+</body></html>
