@@ -181,3 +181,21 @@ test("צופה (viewer): קריאה בלבד, הכפתורים מושבתים ו
   assert.deepStrictEqual(o.errors, []);
   await o.ctx.close();
 });
+
+test("מחליף (editor, לא הבעלים) ממלא יומן: נשמר עם שם הממלא, ומוצג «נשמר על ידי» ביומן וברשימה", async () => {
+  const { page, errors, ctx } = await openApp(browser, { mock: { seed: fixture, role: "editor" } });
+  assert.deepStrictEqual(errors, []);
+  await page.click("#btnNew");
+  assert.strictEqual(await page.inputValue("#fLeadBel"), "בודק editor", "שם המחובר כברירת מחדל לר״צ בלקטריק");
+  await page.click("#allIn"); await page.fill("#fTask", "משימת מחליף");
+  await page.click("#fSave"); await page.waitForTimeout(300);
+  const store = await page.evaluate(() => Object.fromEntries([...window.__MOCK_STORE__.entries()]));
+  const rep = Object.values(store).find(v => v.task === "משימת מחליף");
+  assert.strictEqual(rep.by, "u_testeditor"); assert.strictEqual(rep.byName, "בודק editor");
+  const sheet = await page.textContent(".sheet"); assert.ok(sheet.includes("נשמר על ידי") && sheet.includes("בודק editor"), sheet.slice(-300));
+  await closeSheet(page);
+  await page.click(".tab[data-view=reports]"); await page.waitForTimeout(100);
+  assert.ok((await page.textContent("#view")).includes("✎ בודק editor"), "שם הממלא ברשימת היומנים");
+  assert.deepStrictEqual(errors, []);
+  await ctx.close();
+});
