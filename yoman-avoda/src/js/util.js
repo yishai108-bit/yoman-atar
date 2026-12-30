@@ -6,6 +6,8 @@ export const pad2 = n => String(n).padStart(2, "0");
 export function isoDate(d = new Date()){ return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); }
 export function parseDate(s){ if (!s) return null; const [y, m, d] = s.split("-").map(Number); if (!y || !m || !d) return null; return new Date(y, m - 1, d); }
 export function fmtDate(s){ const d = parseDate(s); return d ? pad2(d.getDate()) + "." + pad2(d.getMonth() + 1) + "." + d.getFullYear() : "—"; }
+// חותמת זמן ISO → «30.12.2026 09:15»
+export function fmtStamp(iso){ const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? pad2(d.getDate()) + "." + pad2(d.getMonth() + 1) + "." + d.getFullYear() + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) : ""; }
 export function fmtShort(s){ const d = parseDate(s); return d ? d.getDate() + "." + (d.getMonth() + 1) : "—"; }
 export function addDays(s, n){ const d = parseDate(s); d.setDate(d.getDate() + n); return isoDate(d); }
 export const DAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
