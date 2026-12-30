@@ -53,7 +53,7 @@ async function write(coll, doc){
 }
 export async function savePerson(p){ if (!p.id) p.id = uid("p_"); if (!p.createdAt) p.createdAt = new Date().toISOString(); p.updatedAt = new Date().toISOString(); await write("people", p); return p; }
 export async function deletePerson(id){ const db = need(); state.people = state.people.filter(e => e.id !== id); emit(); await db.collection("people").doc(id).delete(); }
-export async function saveReport(r){ if (!r.id) r.id = uid("r_"); if (!r.createdAt) r.createdAt = new Date().toISOString(); r.updatedAt = new Date().toISOString(); if (state.me){ r.by = state.me.id; r.byName = state.me.name || ""; } await write("reports", r); return r; }
+export async function saveReport(r){ if (!r.id) r.id = uid("r_"); if (!r.createdAt) r.createdAt = new Date().toISOString(); r.updatedAt = new Date().toISOString(); if (state.me){ r.by = state.me.id; r.byName = state.me.name || r.leadBel || ""; } await write("reports", r); return r; }
 export async function deleteReport(id){ const db = need(); state.reports = state.reports.filter(e => e.id !== id); emit(); await db.collection("reports").doc(id).delete(); }
 export async function saveSettings(patch){ const db = need(); state.settings = { ...state.settings, ...patch }; emit(); await db.doc("settings/main").set(clean(state.settings)); }
 export const personById = id => state.people.find(e => e.id === id) || null;

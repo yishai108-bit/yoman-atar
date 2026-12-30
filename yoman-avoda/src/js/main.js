@@ -8,6 +8,9 @@ import { renderExport } from "./view-export.js";
 import { openSettings } from "./settings.js";
 import { openReportForm, draftSnapshot } from "./form.js";
 import { LAST } from "./share.js";
+import { installCloud } from "./cloud.js";
+
+if (__CLOUD__) installCloud();   // לינק רגיל (Vercel): אותו ממשק מאגר, בלי Claude
 
 export const APP_VERSION = 1;
 const VIEWS = { today: renderToday, people: renderPeople, reports: renderReports, export: renderExport };
@@ -25,7 +28,7 @@ function render(){
   const n = state.people.filter(p => p.active !== false).length;
   const b = $("#badgePeople"); b.hidden = !n; b.textContent = n;
   const nb = $("#netBar");
-  if (state.offline){ nb.hidden = false; $("#netMsg").textContent = state.db ? "המאגר לא נענה; הנתונים אולי לא עדכניים." : "אין חיבור למאגר הנתונים; פותחים את הכלי מתוך Claude."; } else nb.hidden = true;
+  if (state.offline){ nb.hidden = false; $("#netMsg").textContent = state.db ? "המאגר לא נענה; הנתונים אולי לא עדכניים." : (__CLOUD__ ? "אין חיבור למאגר הנתונים; בדקו את הקליטה ונסו שוב." : "אין חיבור למאגר הנתונים; פותחים את הכלי מתוך Claude."); } else nb.hidden = true;
 }
 
 function boot(){

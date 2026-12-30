@@ -217,7 +217,7 @@ async function saveReport(r) {
   r.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
   if (state.me) {
     r.by = state.me.id;
-    r.byName = state.me.name || "";
+    r.byName = state.me.name || r.leadBel || "";
   }
   await write("reports", r);
   return r;
